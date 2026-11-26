@@ -1,0 +1,106 @@
+/* Hallmark · v2.0.0 | Non-blocking Global Toast Notifications */
+.app-toast-stack {
+  position: fixed;
+  top: 84px;
+  right: 20px;
+  z-index: 10500;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(380px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.app-toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background-color: #ffffff;
+  border: 1px solid #DFD9CE;
+  border-left-width: 4px;
+  border-radius: 12px;
+  padding: 12px 14px;
+  box-shadow: 0 10px 28px rgba(31, 29, 26, 0.14);
+  animation: toastSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes toastSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.app-toast-item.success {
+  border-left-color: #15803d;
+}
+
+.app-toast-item.warning {
+  border-left-color: #d97706;
+}
+
+.app-toast-item.error {
+  border-left-color: #dc2626;
+}
+
+.app-toast-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: flex;
+  align-items: center;
+}
+
+.app-toast-item.success .app-toast-icon {
+  color: #15803d;
+}
+
+.app-toast-item.warning .app-toast-icon {
+  color: #d97706;
+}
+
+.app-toast-item.error .app-toast-icon {
+  color: #dc2626;
+}
+
+.app-toast-msg {
+  flex: 1;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1F1D1A;
+  line-height: 1.45;
+}
+
+.app-toast-close {
+  flex-shrink: 0;
+  background: transparent;
+  border: none;
+  color: #78716C;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.app-toast-close:hover {
+  background-color: #F6F4F0;
+  color: #1F1D1A;
+}
+
+@media (max-width: 600px) {
+  .app-toast-stack {
+    top: 72px;
+    right: 16px;
+    left: 16px;
+    width: auto;
+  }
+}

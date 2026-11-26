@@ -1,196 +1,195 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { FiX, FiCheck, FiShield, FiTruck, FiLayers } from 'react-icons/fi';
-import './Products.css'; 
+import { FiRefreshCw, FiAlertTriangle } from 'react-icons/fi';
+import { defaultProducts } from '../data/productsData';
+import ProductDetailModal from './ProductDetailModal';
+import { getProductRatingSummary, useReviewsVersion } from '../utils/reviews';
+import { getProductPricing, buildModalProductWithPricing } from '../utils/flashSale';
+import { showToast } from '../utils/toast';
+import './Products.css';
 
 const CATEGORY_MAP = {
-  'ao-lop': { label: 'ĐỒNG PHỤC ÁO LỚP', value: 'Áo Lớp' },
-  'ao-cong-so': { label: 'ĐỒNG PHỤC ÁO CÔNG SỞ', value: 'Áo Công Sở' },
-  'ao-nhom': { label: 'ÁO NHÓM - GIA ĐÌNH', value: 'Áo Nhóm - Gia Đình' },
-  'mau-in': { label: 'MẪU IN ĐỒNG PHỤC', value: 'Mẫu In' }
+  all: 'Tất Cả Đồng Phục',
+  'ao-lop': 'Áo Lớp',
+  'ao-cong-so': 'Áo Công Sở',
+  'cong-so': 'Áo Công Sở',
+  'ao-nhom': 'Áo Nhóm - Gia Đình',
+  'mau-in': 'Mẫu In'
 };
 
 function Products() {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [searchParams] = useSearchParams();
-
+  const [products, setProducts] = useState(defaultProducts);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [apiOffline, setApiOffline] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const categoryParam = searchParams.get('category') || 'all';
   const [selectedProduct, setSelectedProduct] = useState(null);
-  const [selectedSize, setSelectedSize] = useState('');
-  const [detailQty, setDetailQty] = useState(1);
+  useReviewsVersion();
 
-  const categorySlug = searchParams.get('category');
-  const currentCategory = categorySlug && CATEGORY_MAP[categorySlug] ? CATEGORY_MAP[categorySlug] : null;
-
-  useEffect(() => {
+  const fetchProducts = useCallback((isManualRetry = false) => {
+    setIsRefreshing(true);
     fetch('http://localhost:3000/products')
-      .then(res => res.json())
-      .then(data => {
-        if (Array.isArray(data)) {
-          setProducts(data);
-        } else if (data && data.products) {
-          setProducts(data.products);
-        }
-        setLoading(false);
+      .then((res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
       })
-      .catch(err => console.error("Lỗi tải dữ liệu: ", err));
+      .then((data) => {
+        const productData = Array.isArray(data) ? data : data.products || [];
+        setApiOffline(false);
+        if (productData.length > 0) {
+          setProducts(productData);
+        }
+        if (isManualRetry) {
+          showToast('Đã kết nối máy chủ và tải lại danh sách sản phẩm!', 'success');
+        }
+      })
+      .catch(() => {
+        setApiOffline(true);
+        showToast(
+          'Không kết nối được http://localhost:3000 — Đang hiển thị mẫu mặc định.',
+          'warning'
+        );
+      })
+      .finally(() => {
+        setIsRefreshing(false);
+      });
   }, []);
 
-  const filteredProducts = currentCategory
-    ? products.filter(p => p.category === currentCategory.value)
-    : products;
+  useEffect(() => {
+    fetchProducts(false);
+  }, [fetchProducts]);
 
+  const normalizedCategoryParam = (categoryParam || 'all').toLowerCase();
+  const activeCategoryName = CATEGORY_MAP[normalizedCategoryParam] || 'Tất Cả Đồng Phục';
 
-  const openProductDetail = (product) => {
-    setSelectedProduct(product);
-    const defaultSize = product.sizes && product.sizes.length > 0 ? product.sizes[0] : 'Mặc định';
-    setSelectedSize(defaultSize);
-    setDetailQty(1);
-  };
-
-  const handleAddToCart = (product, quantityToAdd = 1, size = '') => {
-    const cart = JSON.parse(localStorage.getItem('cart')) || [];
-    const existingItem = cart.find(item => item.id === product.id);
-    
-    if (existingItem) {
-      existingItem.quantity += quantityToAdd;
-    } else {
-      cart.push({ ...product, quantity: quantityToAdd });
-    }
-    
-    localStorage.setItem('cart', JSON.stringify(cart));
-    window.dispatchEvent(new Event('cartUpdated'));
-    
-    const sizeText = size ? ` (Phân loại: ${size})` : '';
-    alert(`Đã thêm ${quantityToAdd} x "${product.name}"${sizeText} vào giỏ hàng!`);
-    setSelectedProduct(null);
-  };
+  const filteredProducts =
+    normalizedCategoryParam === 'all' || !CATEGORY_MAP[normalizedCategoryParam]
+      ? products
+      : products.filter((p) => p.category === activeCategoryName);
 
   return (
-    <div className="products-wrapper">
+    <div className="products-page-wrapper">
       <div className="products-container">
-        
-        <div className="products-header">
-          <h2 className="products-title">
-            {currentCategory ? currentCategory.label : 'TẤT CẢ ĐỒNG PHỤC'}
-          </h2>
+        <div className="products-header-box">
+          <div className="products-title-group">
+            <span className="products-subtitle">XƯỞNG SẢN XUẤT TRỰC TIẾP THIEN OUTFITS</span>
+            <h1 className="products-main-title">{activeCategoryName.toUpperCase()}</h1>
+            <span className="products-count-text">
+              Hiển thị {filteredProducts.length} mẫu đồng phục
+            </span>
+          </div>
         </div>
 
-        {loading ? (
-          <p className="products-loading">Đang tải bộ sưu tập...</p>
-        ) : (
-          <div className="products-grid">
-            {filteredProducts.map(product => (
-              <div key={product.id} className="product-card" onClick={() => openProductDetail(product)}>
-                
-                <div className="product-img-box">
-                  <img src={product.image} alt={product.name} className="product-img" />
-                  <div className="quick-view-hint">Bấm để xem chi tiết</div>
-                </div>
-
-                <div className="product-info">
-                  <span className="product-category">{product.category}</span>
-                  <h3 className="product-name">{product.name}</h3>
-                  
-                  <div className="product-footer">
-                    <span className="product-price">
-                      {product.price.toLocaleString('vi-VN')} đ
-                    </span>
-                    <button 
-                      className="product-btn" 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openProductDetail(product);
-                      }}
-                    >
-                      Thêm
-                    </button>
-                  </div>
-                </div>
-
-              </div>
-            ))}
+        {apiOffline && (
+          <div className="api-status-notice" role="status">
+            <div className="api-status-text">
+              <FiAlertTriangle size={15} />
+              <span>
+                Chưa kết nối được json-server (http://localhost:3000) — Đang hiển thị dữ liệu mẫu mặc định.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn-retry-inline"
+              onClick={() => fetchProducts(true)}
+              disabled={isRefreshing}
+            >
+              <FiRefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
+              <span>{isRefreshing ? 'Đang tải...' : 'Thử tải lại'}</span>
+            </button>
           </div>
         )}
 
-      </div>
-
-      {selectedProduct && (
-        <div className="detail-modal-overlay" onClick={() => setSelectedProduct(null)}>
-          <div className="detail-modal-box" onClick={(e) => e.stopPropagation()}>
-            <button className="detail-close-btn" onClick={() => setSelectedProduct(null)} title="Đóng">
-              <FiX size={24} />
-            </button>
-
-            <div className="detail-grid">
-              <div className="detail-img-col">
-                <img src={selectedProduct.image} alt={selectedProduct.name} className="detail-main-img" />
-              </div>
-
-              <div className="detail-info-col">
-                <span className="detail-badge">{selectedProduct.category}</span>
-                <h2 className="detail-title">{selectedProduct.name}</h2>
-                <div className="detail-price-box">
-                  <span className="detail-price">{selectedProduct.price.toLocaleString('vi-VN')} đ</span>
-                  <span className="detail-unit">/ sản phẩm (Giá sỉ tận xưởng)</span>
-                </div>
-
-                <div className="detail-specs">
-                  <div className="spec-row">
-                    <FiLayers className="spec-icon" />
-                    <span><strong>Chất liệu:</strong> {selectedProduct.material}</span>
-                  </div>
-                  <div className="spec-row">
-                    <FiShield className="spec-icon" />
-                    <span><strong>Công nghệ in/thêu:</strong> {selectedProduct.printTech}</span>
-                  </div>
-                  <div className="spec-row">
-                    <FiTruck className="spec-icon" />
-                    <span><strong>Quy cách đặt hàng:</strong> {selectedProduct.minOrder}</span>
-                  </div>
-                </div>
-
-                {selectedProduct.sizes && selectedProduct.sizes.length > 0 && (
-                  <div className="detail-option-group">
-                    <label className="detail-label">CHỌN SIZE / QUY CÁCH:</label>
-                    <div className="size-list">
-                      {selectedProduct.sizes.map(size => (
-                        <button
-                          key={size}
-                          className={`size-btn ${selectedSize === size ? 'active' : ''}`}
-                          onClick={() => setSelectedSize(size)}
-                        >
-                          {size}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="detail-actions">
-                  <div className="detail-qty-box">
-                    <button onClick={() => setDetailQty(q => (q > 1 ? q - 1 : 1))}>-</button>
-                    <span>{detailQty}</span>
-                    <button onClick={() => setDetailQty(q => q + 1)}>+</button>
-                  </div>
-
-                  <button 
-                    className="detail-add-btn"
-                    onClick={() => handleAddToCart(selectedProduct, detailQty, selectedSize)}
-                  >
-                    THÊM VÀO GIỎ HÀNG ({(selectedProduct.price * detailQty).toLocaleString('vi-VN')} đ)
-                  </button>
-                </div>
-
-                <div className="detail-guarantees">
-                  <span><FiCheck color="#f97316" /> Miễn phí thiết kế mẫu 3D</span>
-                  <span><FiCheck color="#f97316" /> Đổi trả miễn phí nếu lỗi in thêu</span>
-                </div>
-              </div>
+        {filteredProducts.length === 0 ? (
+          <div className="products-empty-state">
+            <p>Chưa có mẫu đồng phục nào trong danh mục "{activeCategoryName}".</p>
+            <div className="empty-state-actions">
+              <button
+                type="button"
+                className="btn-reset-filters"
+                onClick={() => fetchProducts(true)}
+                disabled={isRefreshing}
+              >
+                <FiRefreshCw size={14} className={isRefreshing ? 'spin' : ''} />
+                <span>{isRefreshing ? 'Đang tải...' : 'Thử tải lại'}</span>
+              </button>
+              {normalizedCategoryParam !== 'all' && (
+                <button
+                  type="button"
+                  className="btn-outline-inline"
+                  onClick={() => setSearchParams({})}
+                >
+                  Xem tất cả mẫu
+                </button>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="products-grid">
+            {filteredProducts.map((product) => {
+              const pricing = getProductPricing(product);
+              const openProduct = () => setSelectedProduct(buildModalProductWithPricing(product));
+
+              return (
+                <div
+                  key={product.id}
+                  className="product-card"
+                  onClick={openProduct}
+                >
+                  <div className="product-img-wrapper">
+                    {pricing.isFlashSale && (
+                      <span className="product-sale-badge">-{pricing.discountPercent}%</span>
+                    )}
+                    <img src={product.image} alt={product.name} className="product-img" />
+                    <div className="quick-view-bar">Bấm để chọn size</div>
+                  </div>
+                  <div className="product-info-box">
+                    <span className="product-cat-tag">{product.category}</span>
+                    <h3 className="product-title">{product.name}</h3>
+                    {(() => {
+                      const rating = getProductRatingSummary(product.id);
+                      return (
+                        <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
+                          <span className="rating-star-icon">★</span>
+                          <strong className="rating-avg-num">{rating.displayAvg}</strong>
+                          <span className="rating-count-text">({rating.count})</span>
+                        </div>
+                      );
+                    })()}
+                    <div className="product-bottom-row">
+                      <div className="product-price-group">
+                        <span className="product-price">
+                          {pricing.finalPrice.toLocaleString('vi-VN')} đ
+                        </span>
+                        {pricing.isFlashSale && (
+                          <span className="product-price-old">
+                            {pricing.originalPrice.toLocaleString('vi-VN')} đ
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="add-to-cart-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openProduct();
+                        }}
+                      >
+                        Chọn Mua
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ProductDetailModal
+        product={selectedProduct}
+        onClose={() => setSelectedProduct(null)}
+      />
     </div>
   );
 }

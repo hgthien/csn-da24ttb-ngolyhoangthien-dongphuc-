@@ -1,310 +1,467 @@
-import { useState, useEffect } from 'react';
-import { FiSearch, FiX, FiCheck, FiShield, FiTruck, FiLayers, FiSliders, FiRotateCcw } from 'react-icons/fi';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  FiSearch,
+  FiX,
+  FiAlertTriangle,
+  FiRefreshCw,
+  FiArrowRight,
+  FiRotateCcw,
+  FiChevronDown,
+  FiCheck
+} from 'react-icons/fi';
+import { defaultProducts } from '../data/productsData';
+import ProductDetailModal from './ProductDetailModal';
+import { getProductRatingSummary, useReviewsVersion } from '../utils/reviews';
+import { getProductPricing, buildModalProductWithPricing } from '../utils/flashSale';
+import { showToast } from '../utils/toast';
 import './Search.css';
 
-function Search() {
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
+const CATEGORY_OPTIONS = [
+  { value: 'all', label: 'Tất cả danh mục' },
+  { value: 'Áo Lớp', label: 'Áo lớp' },
+  { value: 'Áo Công Sở', label: 'Công sở' },
+  { value: 'Áo Nhóm - Gia Đình', label: 'Áo nhóm' },
+  { value: 'Mẫu In', label: 'Mẫu in' }
+];
 
-  const [searchTerm, setSearchTerm] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('ALL');
-  const [priceRange, setPriceRange] = useState('ALL');
-  const [sortBy, setSortBy] = useState('DEFAULT');
-  const [showFilters, setShowFilters] = useState(false);
+const PRICE_OPTIONS = [
+  { value: 'all', label: 'Tất cả mức giá' },
+  { value: 'under150', label: 'Dưới 150.000đ' },
+  { value: '150to170', label: '150.000đ – 170.000đ' },
+  { value: 'over170', label: 'Trên 170.000đ' }
+];
 
-  const [selectedProduct, setSelectedProduct] = useState(null);
-  const [selectedSize, setSelectedSize] = useState('');
-  const [detailQty, setDetailQty] = useState(1);
+const SORT_OPTIONS = [
+  { value: 'default', label: 'Nổi bật' },
+  { value: 'price-asc', label: 'Giá thấp đến cao' },
+  { value: 'price-desc', label: 'Giá cao đến thấp' }
+];
+
+/** Custom filter dropdown with outside-click and Escape handling. */
+function FilterDropdown({
+  id,
+  ariaLabel,
+  options,
+  value,
+  isFiltered = false,
+  isOpen,
+  onToggle,
+  onClose,
+  onChange,
+  className = ''
+}) {
+  const dropdownRef = useRef(null);
+  const selectedOption = options.find((opt) => opt.value === value) || options[0];
 
   useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const handlePointerDown = (event) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
+        onClose(id);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        onClose(id);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [id, isOpen, onClose]);
+
+  return (
+    <div
+      ref={dropdownRef}
+      className={`custom-dropdown ${isOpen ? 'is-open' : ''} ${
+        isFiltered ? 'is-filtered' : ''
+      } ${className}`.trim()}
+    >
+      <button
+        type="button"
+        className="custom-dropdown-trigger"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        onClick={() => onToggle(id)}
+      >
+        <span className="custom-dropdown-value">{selectedOption?.label}</span>
+        <FiChevronDown size={15} className="custom-dropdown-chevron" aria-hidden="true" />
+      </button>
+
+      {isOpen && (
+        <ul className="custom-dropdown-menu" role="listbox" aria-label={ariaLabel}>
+          {options.map((option) => {
+            const isSelected = option.value === value;
+            return (
+              <li key={option.value} role="none">
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  className={`custom-dropdown-option ${isSelected ? 'selected' : ''}`}
+                  onClick={() => {
+                    onChange(option.value);
+                    onClose(id);
+                  }}
+                >
+                  <span>{option.label}</span>
+                  {isSelected && (
+                    <FiCheck size={14} className="custom-dropdown-check" aria-hidden="true" />
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Search() {
+  const [products, setProducts] = useState(defaultProducts);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [apiOffline, setApiOffline] = useState(false);
+  const [keyword, setKeyword] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [priceRange, setPriceRange] = useState('all');
+  const [sortBy, setSortBy] = useState('default');
+  const [openDropdown, setOpenDropdown] = useState(null);
+  const [selectedProduct, setSelectedProduct] = useState(null);
+  useReviewsVersion();
+
+  const popularKeywords = [
+    'Oversize',
+    'Polo',
+    'Đại Học Trà Vinh',
+    'Sơ Mi',
+    'Gia Đình',
+    'Thêu Vi Tính'
+  ];
+
+  const fetchProducts = useCallback((isManualRetry = false) => {
+    setIsRefreshing(true);
     fetch('http://localhost:3000/products')
-      .then(res => res.json())
-      .then(data => {
-        const productData = Array.isArray(data) ? data : data.products || [];
-        setProducts(productData);
-        setLoading(false);
+      .then((res) => {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
       })
-      .catch(err => {
-        console.error(err);
-        setLoading(false);
+      .then((data) => {
+        const list = Array.isArray(data) ? data : data.products || [];
+        setApiOffline(false);
+        if (list.length > 0) {
+          setProducts(list);
+        }
+        if (isManualRetry) {
+          showToast('Đã kết nối máy chủ và tải lại danh sách mẫu đồng phục!', 'success');
+        }
+      })
+      .catch(() => {
+        setApiOffline(true);
+        showToast('Không kết nối được http://localhost:3000 — Đang tra cứu trên dữ liệu mẫu.', 'warning');
+      })
+      .finally(() => {
+        setIsRefreshing(false);
       });
   }, []);
 
-  const popularTags = ["Oversize", "Polo", "Đại Học Trà Vinh", "Sơ Mi", "Gia Đình", "Thêu Vi Tính"];
+  useEffect(() => {
+    fetchProducts(false);
+  }, [fetchProducts]);
 
-  const activeFilterCount =
-    (selectedCategory !== 'ALL' ? 1 : 0) +
-    (priceRange !== 'ALL' ? 1 : 0) +
-    (sortBy !== 'DEFAULT' ? 1 : 0);
+  const hasSearchCriteria =
+    Boolean(keyword.trim()) ||
+    selectedCategory !== 'all' ||
+    priceRange !== 'all' ||
+    sortBy !== 'default';
 
   const filteredProducts = products
-    .filter(p => {
+    .filter((item) => {
       const matchKeyword =
-        searchTerm.trim() === '' ||
-        p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.category.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (p.material && p.material.toLowerCase().includes(searchTerm.toLowerCase()));
+        !keyword.trim() ||
+        item.name?.toLowerCase().includes(keyword.toLowerCase()) ||
+        item.category?.toLowerCase().includes(keyword.toLowerCase()) ||
+        item.material?.toLowerCase().includes(keyword.toLowerCase());
 
-      const matchCat = selectedCategory === 'ALL' || p.category === selectedCategory;
+      const matchCategory =
+        selectedCategory === 'all' || item.category === selectedCategory;
 
+      const activePrice = getProductPricing(item).finalPrice;
       let matchPrice = true;
-      if (priceRange === 'UNDER_150') matchPrice = p.price <= 150000;
-      else if (priceRange === '150_TO_200') matchPrice = p.price > 150000 && p.price <= 200000;
-      else if (priceRange === 'OVER_200') matchPrice = p.price > 200000;
+      if (priceRange === 'under150') matchPrice = activePrice < 150000;
+      else if (priceRange === '150to170')
+        matchPrice = activePrice >= 150000 && activePrice <= 170000;
+      else if (priceRange === 'over170') matchPrice = activePrice > 170000;
 
-      return matchKeyword && matchCat && matchPrice;
+      return matchKeyword && matchCategory && matchPrice;
     })
     .sort((a, b) => {
-      if (sortBy === 'PRICE_ASC') return a.price - b.price;
-      if (sortBy === 'PRICE_DESC') return b.price - a.price;
-      if (sortBy === 'NAME_ASC') return a.name.localeCompare(b.name);
+      if (sortBy === 'price-asc') {
+        return getProductPricing(a).finalPrice - getProductPricing(b).finalPrice;
+      }
+      if (sortBy === 'price-desc') {
+        return getProductPricing(b).finalPrice - getProductPricing(a).finalPrice;
+      }
       return 0;
     });
 
-  const handleResetFilters = () => {
-    setSearchTerm('');
-    setSelectedCategory('ALL');
-    setPriceRange('ALL');
-    setSortBy('DEFAULT');
+  const handleToggleDropdown = useCallback((id) => {
+    setOpenDropdown((prev) => (prev === id ? null : id));
+  }, []);
+
+  const handleCloseDropdown = useCallback((id) => {
+    setOpenDropdown((prev) => (prev === id ? null : prev));
+  }, []);
+
+  const resetFilters = () => {
+    setKeyword('');
+    setSelectedCategory('all');
+    setPriceRange('all');
+    setSortBy('default');
+    setOpenDropdown(null);
   };
 
-  const openProductDetail = (product) => {
-    setSelectedProduct(product);
-    const defaultSize = product.sizes && product.sizes.length > 0 ? product.sizes[0] : 'Tiêu chuẩn';
-    setSelectedSize(defaultSize);
-    setDetailQty(1);
-  };
-
-  const handleAddToCart = (product, quantityToAdd = 1, size = 'Tiêu chuẩn') => {
-    const cart = JSON.parse(localStorage.getItem('cart')) || [];
-    const existingItem = cart.find(item => item.id === product.id && item.size === size);
-
-    if (existingItem) {
-      existingItem.quantity += quantityToAdd;
-    } else {
-      cart.push({ ...product, quantity: quantityToAdd, size });
+  const filterConfigs = [
+    {
+      id: 'category',
+      ariaLabel: 'Danh mục đồng phục',
+      options: CATEGORY_OPTIONS,
+      value: selectedCategory,
+      isFiltered: selectedCategory !== 'all',
+      onChange: setSelectedCategory,
+      className: ''
+    },
+    {
+      id: 'price',
+      ariaLabel: 'Khoảng giá',
+      options: PRICE_OPTIONS,
+      value: priceRange,
+      isFiltered: priceRange !== 'all',
+      onChange: setPriceRange,
+      className: 'custom-dropdown-align-right-mobile'
+    },
+    {
+      id: 'sort',
+      ariaLabel: 'Sắp xếp theo',
+      options: SORT_OPTIONS,
+      value: sortBy,
+      isFiltered: sortBy !== 'default',
+      onChange: setSortBy,
+      className: hasSearchCriteria ? '' : 'span-full-mobile'
     }
-
-    localStorage.setItem('cart', JSON.stringify(cart));
-    window.dispatchEvent(new Event('cartUpdated'));
-    alert(`Đã thêm ${quantityToAdd} x "${product.name}" (Phân loại: ${size}) vào giỏ hàng!`);
-    setSelectedProduct(null);
-  };
+  ];
 
   return (
     <div className="search-page-wrapper">
       <div className="search-container">
-        
-        <div className="search-header-bar">
-          <div className="search-main-row">
-            <div className="search-input-wrap">
-              <FiSearch className="search-input-icon" size={18} />
-              <input
-                type="text"
-                placeholder="Tìm tên mẫu đồng phục, chất vải, trường học..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                autoFocus
-              />
-              {searchTerm && (
-                <button className="clear-input-btn" onClick={() => setSearchTerm('')}>
-                  <FiX size={15} />
-                </button>
-              )}
-            </div>
-
-            <button 
-              className={`toggle-filter-btn ${showFilters || activeFilterCount > 0 ? 'active' : ''}`}
-              onClick={() => setShowFilters(!showFilters)}
-            >
-              <FiSliders size={16} />
-              <span>Bộ lọc</span>
-              {activeFilterCount > 0 && <span className="filter-badge">{activeFilterCount}</span>}
-            </button>
+        {/* HỘP TÌM KIẾM & BỘ LỌC TRÊN CÙNG */}
+        <div className="search-panel-card">
+          <div className="search-panel-top">
+            <h1 className="search-main-title">TÌM KIẾM ĐỒNG PHỤC</h1>
+            <span className="search-result-badge">
+              Tìm thấy {filteredProducts.length} sản phẩm
+            </span>
           </div>
 
-          {showFilters && (
-            <div className="search-expand-filters">
-              <div className="filter-item">
-                <span className="filter-item-label">Danh mục</span>
-                <select value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
-                  <option value="ALL">Tất cả đồng phục</option>
-                  <option value="Áo Lớp">Áo Lớp</option>
-                  <option value="Áo Công Sở">Áo Công Sở</option>
-                  <option value="Áo Nhóm - Gia Đình">Áo Nhóm - Gia Đình</option>
-                  <option value="Mẫu In">Mẫu In & Thêu</option>
-                </select>
-              </div>
+          <div className="search-input-group">
+            <FiSearch className="search-input-icon" size={16} />
+            <input
+              type="text"
+              className="search-text-input"
+              placeholder="Tìm tên mẫu áo, chất liệu (Cotton, Polo, Oversize)..."
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+            {keyword && (
+              <button
+                type="button"
+                className="search-clear-btn"
+                onClick={() => setKeyword('')}
+                aria-label="Xóa từ khóa"
+              >
+                <FiX size={15} />
+              </button>
+            )}
+          </div>
 
-              <div className="filter-item">
-                <span className="filter-item-label">Khoảng giá</span>
-                <select value={priceRange} onChange={(e) => setPriceRange(e.target.value)}>
-                  <option value="ALL">Mọi mức giá</option>
-                  <option value="UNDER_150">Dưới 150.000 đ</option>
-                  <option value="150_TO_200">150.000 đ - 200.000 đ</option>
-                  <option value="OVER_200">Trên 200.000 đ</option>
-                </select>
-              </div>
+          <div className="search-filters-inline">
+            {filterConfigs.map((cfg) => (
+              <FilterDropdown
+                key={cfg.id}
+                id={cfg.id}
+                ariaLabel={cfg.ariaLabel}
+                options={cfg.options}
+                value={cfg.value}
+                isFiltered={cfg.isFiltered}
+                isOpen={openDropdown === cfg.id}
+                onToggle={handleToggleDropdown}
+                onClose={handleCloseDropdown}
+                onChange={cfg.onChange}
+                className={cfg.className}
+              />
+            ))}
 
-              <div className="filter-item">
-                <span className="filter-item-label">Sắp xếp</span>
-                <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-                  <option value="DEFAULT">Mặc định</option>
-                  <option value="PRICE_ASC">Giá thấp đến cao</option>
-                  <option value="PRICE_DESC">Giá cao đến thấp</option>
-                  <option value="NAME_ASC">Tên A - Z</option>
-                </select>
-              </div>
-            </div>
-          )}
+            {hasSearchCriteria && (
+              <button
+                type="button"
+                className="filter-reset-btn"
+                onClick={resetFilters}
+                title="Đặt lại bộ lọc"
+              >
+                <FiRotateCcw size={13} />
+                <span>Đặt lại</span>
+              </button>
+            )}
+          </div>
 
-          <div className="search-sub-row">
-            <div className="search-tags-scroll">
-              <span className="tag-title">Từ khóa:</span>
-              {popularTags.map(tag => (
+          <div className="search-popular-row">
+            <span className="popular-label">Gợi ý:</span>
+            <div className="popular-tags-list">
+              {popularKeywords.map((tag) => (
                 <button
+                  type="button"
                   key={tag}
-                  className={`tag-pill ${searchTerm.toLowerCase() === tag.toLowerCase() ? 'active' : ''}`}
-                  onClick={() => setSearchTerm(searchTerm === tag ? '' : tag)}
+                  className={`popular-tag-chip ${
+                    keyword.toLowerCase() === tag.toLowerCase() ? 'active' : ''
+                  }`}
+                  onClick={() =>
+                    setKeyword((prev) =>
+                      prev.toLowerCase() === tag.toLowerCase() ? '' : tag
+                    )
+                  }
                 >
                   {tag}
                 </button>
               ))}
             </div>
-
-            <div className="search-summary-info">
-              <span>
-                Hiển thị <strong>{filteredProducts.length}</strong> trên <strong>{products.length}</strong> mẫu
-              </span>
-              {(searchTerm || activeFilterCount > 0) && (
-                <button className="reset-mini-btn" onClick={handleResetFilters}>
-                  <FiRotateCcw size={13} /> Làm mới
-                </button>
-              )}
-            </div>
           </div>
         </div>
 
-        {loading ? (
-          <div className="search-empty-state">Đang tải dữ liệu sản phẩm...</div>
-        ) : filteredProducts.length > 0 ? (
-          <div className="search-results-grid">
-            {filteredProducts.map(product => (
-              <div key={product.id} className="search-product-card" onClick={() => openProductDetail(product)}>
-                <div className="search-img-wrap">
-                  <img src={product.image} alt={product.name} />
-                  <div className="search-quick-hint">Bấm để chọn size</div>
-                </div>
-                <div className="search-card-body">
-                  <span className="search-card-cat">{product.category}</span>
-                  <h3 className="search-card-title">{product.name}</h3>
-                  <div className="search-card-footer">
-                    <span className="search-card-price">{product.price.toLocaleString('vi-VN')} đ</span>
-                    <button
-                      className="search-card-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openProductDetail(product);
-                      }}
-                    >
-                      Chọn Mua
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="search-empty-state">
-            <div className="empty-search-icon">
-              <FiSearch size={32} color="#f97316" />
+        {apiOffline && (
+          <div className="search-api-notice" role="status">
+            <div className="search-api-notice-text">
+              <FiAlertTriangle size={15} />
+              <span>
+                Chưa kết nối được json-server (http://localhost:3000) — Đang tra cứu trên dữ liệu mẫu.
+              </span>
             </div>
-            <h3>Không tìm thấy mẫu đồng phục phù hợp</h3>
-            <p>Hãy thử chọn lại mức giá hoặc tìm bằng từ khóa khác.</p>
-            <button className="empty-reset-btn" onClick={handleResetFilters}>
-              Xem tất cả 16 mẫu
+            <button
+              type="button"
+              className="search-retry-btn"
+              onClick={() => fetchProducts(true)}
+              disabled={isRefreshing}
+            >
+              <FiRefreshCw size={13} className={isRefreshing ? 'spin' : ''} />
+              <span>{isRefreshing ? 'Đang tải...' : 'Thử tải lại'}</span>
             </button>
           </div>
         )}
 
-      </div>
-
-      {selectedProduct && (
-        <div className="detail-modal-overlay" onClick={() => setSelectedProduct(null)}>
-          <div className="detail-modal-box" onClick={(e) => e.stopPropagation()}>
-            <button className="detail-close-btn" onClick={() => setSelectedProduct(null)}>
-              <FiX size={22} />
-            </button>
-
-            <div className="detail-grid">
-              <div className="detail-img-col">
-                <img src={selectedProduct.image} alt={selectedProduct.name} className="detail-main-img" />
-              </div>
-
-              <div className="detail-info-col">
-                <span className="detail-badge">{selectedProduct.category}</span>
-                <h2 className="detail-title">{selectedProduct.name}</h2>
-                <div className="detail-price-box">
-                  <span className="detail-price">{selectedProduct.price.toLocaleString('vi-VN')} đ</span>
-                  <span className="detail-unit">/ sản phẩm (Giá sỉ tận xưởng)</span>
-                </div>
-
-                <div className="detail-specs">
-                  <div className="spec-row">
-                    <FiLayers className="spec-icon" />
-                    <span><strong>Chất liệu:</strong> {selectedProduct.material}</span>
-                  </div>
-                  <div className="spec-row">
-                    <FiShield className="spec-icon" />
-                    <span><strong>Công nghệ in/thêu:</strong> {selectedProduct.printTech}</span>
-                  </div>
-                  <div className="spec-row">
-                    <FiTruck className="spec-icon" />
-                    <span><strong>Quy cách đặt hàng:</strong> {selectedProduct.minOrder}</span>
-                  </div>
-                </div>
-
-                {selectedProduct.sizes && selectedProduct.sizes.length > 0 && (
-                  <div className="detail-option-group">
-                    <label className="detail-label">CHỌN SIZE / QUY CÁCH:</label>
-                    <div className="size-list">
-                      {selectedProduct.sizes.map(size => (
-                        <button
-                          key={size}
-                          className={`size-btn ${selectedSize === size ? 'active' : ''}`}
-                          onClick={() => setSelectedSize(size)}
-                        >
-                          {size}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="detail-actions">
-                  <div className="detail-qty-box">
-                    <button onClick={() => setDetailQty(q => (q > 1 ? q - 1 : 1))}>-</button>
-                    <span>{detailQty}</span>
-                    <button onClick={() => setDetailQty(q => q + 1)}>+</button>
-                  </div>
-
-                  <button
-                    className="detail-add-btn"
-                    onClick={() => handleAddToCart(selectedProduct, detailQty, selectedSize)}
-                  >
-                    THÊM VÀO GIỎ ({(selectedProduct.price * detailQty).toLocaleString('vi-VN')} đ)
-                  </button>
-                </div>
-
-                <div className="detail-guarantees">
-                  <span><FiCheck color="#f97316" /> Miễn phí thiết kế mẫu 3D</span>
-                  <span><FiCheck color="#f97316" /> Bảo hành in thêu 12 tháng</span>
-                </div>
-              </div>
+        {isRefreshing && products.length === 0 ? (
+          <div className="search-empty-state">Đang tải dữ liệu đồng phục...</div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="search-empty-state">
+            <h3>Không tìm thấy mẫu đồng phục phù hợp</h3>
+            <p>
+              Hãy thử từ khóa ngắn gọn hơn (VD: Oversize, Polo, Cotton), đặt lại bộ lọc hoặc xem toàn bộ danh mục xưởng.
+            </p>
+            <div className="search-empty-actions">
+              <button type="button" className="filter-reset-btn" onClick={resetFilters}>
+                Đặt lại bộ lọc
+              </button>
+              <button
+                type="button"
+                className="btn-retry-search"
+                onClick={() => fetchProducts(true)}
+                disabled={isRefreshing}
+              >
+                <FiRefreshCw size={14} className={isRefreshing ? 'spin' : ''} />
+                <span>{isRefreshing ? 'Đang tải...' : 'Thử tải lại'}</span>
+              </button>
+              <Link to="/san-pham" className="btn-go-catalog">
+                <span>Xem toàn bộ danh mục</span>
+                <FiArrowRight size={14} />
+              </Link>
             </div>
           </div>
-        </div>
-      )}
+        ) : (
+          <div className="search-results-grid">
+            {filteredProducts.map((product) => {
+              const pricing = getProductPricing(product);
+              const openProduct = () => setSelectedProduct(buildModalProductWithPricing(product));
+
+              return (
+                <div
+                  key={product.id}
+                  className="product-card"
+                  onClick={openProduct}
+                >
+                  <div className="product-img-wrapper">
+                    {pricing.isFlashSale && (
+                      <span className="product-sale-badge">-{pricing.discountPercent}%</span>
+                    )}
+                    <img
+                      src={product.image}
+                      alt={product.name}
+                      className="product-img"
+                    />
+                    <div className="quick-view-bar">Bấm để chọn size</div>
+                  </div>
+                  <div className="product-info-box">
+                    <span className="product-cat-tag">{product.category}</span>
+                    <h3 className="product-title">{product.name}</h3>
+                    {(() => {
+                      const rating = getProductRatingSummary(product.id);
+                      return (
+                        <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
+                          <span className="rating-star-icon">★</span>
+                          <strong className="rating-avg-num">{rating.displayAvg}</strong>
+                          <span className="rating-count-text">({rating.count})</span>
+                        </div>
+                      );
+                    })()}
+                    <div className="product-bottom-row">
+                      <div className="product-price-group">
+                        <span className="product-price">
+                          {pricing.finalPrice.toLocaleString('vi-VN')} đ
+                        </span>
+                        {pricing.isFlashSale && (
+                          <span className="product-price-old">
+                            {pricing.originalPrice.toLocaleString('vi-VN')} đ
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="add-to-cart-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openProduct();
+                        }}
+                      >
+                        Chọn Mua
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <ProductDetailModal
+        product={selectedProduct}
+        onClose={() => setSelectedProduct(null)}
+      />
     </div>
   );
 }
