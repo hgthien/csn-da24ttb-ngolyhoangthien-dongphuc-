@@ -1,9 +1,7 @@
-/* Hallmark · v2.0.0 | Unified Design System (Zero Class Collisions) */
 :root {
-  /* 3 lớp bề mặt phân cấp rõ rệt (Alternating Surface Contrast) */
-  --bg-page: #F6F4F0;       /* Canvas: Nền chính kem ấm */
-  --bg-surface: #FFFFFF;    /* Surface Elevated: Nền nổi bật trắng tinh */
-  --bg-sunken: #EDE9E0;     /* Surface Sunken: Nền phụ be cát trầm ấm */
+  --bg-page: #F6F4F0;
+  --bg-surface: #FFFFFF;
+  --bg-sunken: #EDE9E0;
   --bg-subtle: #EDE9E0;
   --bg-product: #F4F4F5;
   --bg-dark: #181212;
@@ -17,13 +15,11 @@
   --brand-primary-soft: #F5E8E8;
   --brand-sand: #EBD2B5;
 
-  /* Đường viền & ngăn cách chuẩn xác */
   --border-light: #DFD9CE;
   --border-divider: #E2DCD2;
   --border-hairline: #DFD9CE;
   --border-strong: rgba(31, 29, 26, 0.18);
 
-  /* Đổ bóng đa tầng nhẹ (Elevation & Layering) */
   --shadow-sm: 0 1px 3px rgba(31, 29, 26, 0.04);
   --shadow-card: 0 4px 14px rgba(31, 29, 26, 0.05);
   --shadow-card-hover: 0 8px 24px rgba(31, 29, 26, 0.09);
@@ -359,9 +355,6 @@ html, body {
   }
 }
 
-/* =========================================
-   MODAL BÁO GIÁ NHANH (PORTAL CĂN GIỮA TOÀN MÀN HÌNH)
-========================================= */
 .quote-modal-overlay {
   position: fixed;
   inset: 0;

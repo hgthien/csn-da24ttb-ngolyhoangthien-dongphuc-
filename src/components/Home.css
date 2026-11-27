@@ -1,4 +1,3 @@
-/* Hallmark · v2.0.0 | Refined Editorial Home (Crisp Framing, No Oval Cropping) */
 .home-wrapper {
   background-color: var(--bg-page, #f7f5f0);
 }
@@ -9,7 +8,6 @@
   padding: 0 24px;
 }
 
-/* 1. HERO SECTION CÂN ĐỐI (NỀN CHÍNH KEM ẤM #F6F4F0) */
 .hero-section {
   padding: 44px 0 60px;
   background-color: #F6F4F0;
@@ -116,7 +114,6 @@
   flex-shrink: 0;
 }
 
-/* CỤM 3 KHUNG LOOKBOOK BO GÓC MỀM 16PX (HIỂN THỊ TRỌN VẸN DÁNG ÁO, KHÔNG CẮT OVAL) */
 .hero-arch-collage {
   position: relative;
   display: grid;
@@ -192,7 +189,6 @@
   border-color: var(--brand-primary, #590907);
 }
 
-/* 2. DẢI 4 CAM KẾT (NỀN TRẮNG TINH #FFFFFF, VIỀN TRÊN DƯỚI 1px solid #DED7CA) */
 .trust-band {
   background-color: #FFFFFF;
   border-top: 1px solid #DED7CA;
@@ -244,7 +240,6 @@
   color: var(--text-secondary, #57534e);
 }
 
-/* 3. DANH MỤC 4 THẺ */
 .section-block {
   padding: 56px 0;
 }
@@ -338,7 +333,6 @@
   white-space: nowrap;
 }
 
-/* 4. KHỐI ƯU ĐÃI + ĐỒNG HỒ ĐẾM NGƯỢC (NỀN TRẮNG TINH #FFFFFF, VIỀN TRÊN DƯỚI) */
 .offer-band {
   background-color: var(--bg-surface, #FFFFFF);
   border-top: 1px solid var(--border-divider, #E2DCD2);
@@ -450,7 +444,6 @@
   border-color: var(--brand-primary, #590907);
 }
 
-/* 5. DẢI BĂNG TÁCH NHỊP */
 .editorial-ribbon {
   background-color: var(--brand-primary, #590907);
   color: var(--brand-sand, #ebd2b5);
@@ -471,7 +464,6 @@
   opacity: 0.45;
 }
 
-/* 6. BỘ SƯU TẬP 2 CỘT LỚN (NỀN CHÍNH KEM ẤM #F6F4F0) */
 .section-collection {
   background-color: var(--bg-page, #F6F4F0);
 }
@@ -515,7 +507,6 @@
   transform: scale(1.03);
 }
 
-/* 6B. KHU VỰC FLASH SALE TRONG NGÀY (NỀN TRẮNG #FFFFFF SẠCH SẼ) */
 .section-flash-sale {
   background-color: #FFFFFF;
 }
@@ -705,13 +696,39 @@
   overflow: hidden;
 }
 
+.card-meta-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
 .product-rating-line {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
   line-height: 1.2;
-  margin-bottom: 8px;
+  margin-bottom: 0;
+}
+
+.card-stock-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #57534E;
+  background-color: #F6F4F0;
+  border: 1px solid #E2DCD2;
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.card-stock-tag.out {
+  color: #991b1b;
+  background-color: #fee2e2;
+  border-color: #fca5a5;
 }
 
 .rating-star-icon {
@@ -801,7 +818,17 @@
   transform: translateY(-1px);
 }
 
-/* 7. KỆ 8 SẢN PHẨM THỰC TẾ (NỀN BE NHẸ #EFECE6) */
+.flash-sale-cta.is-out {
+  background-color: #EAE4D8;
+  border-color: #D6CFC2;
+  color: #57534E;
+}
+
+.flash-sale-cta.is-out:hover {
+  background-color: #DFD9CE;
+  transform: none;
+}
+
 .section-featured-products {
   background-color: #EFECE6;
   border-top: 1px solid #D8D0C2;
@@ -1026,7 +1053,13 @@
   color: #ffffff;
 }
 
-/* 8. 3 THẺ CHẤT LIỆU VẢI ĐẶT TRÊN DẢI NỀN TRẮNG #FFFFFF TÁCH BIỆT KHỎI FOOTER */
+.minimal-prod-btn.is-out,
+.minimal-prod-card:hover .minimal-prod-btn.is-out {
+  background-color: #EAE4D8;
+  border-color: #D6CFC2;
+  color: #57534E;
+}
+
 .section-fabrics {
   background-color: #FFFFFF;
   border-top: 1px solid #D8D0C2;
@@ -1239,9 +1272,18 @@
     overflow: hidden;
   }
 
+  .card-meta-status-row {
+    margin-bottom: 6px;
+  }
+
   .product-rating-line {
     font-size: 11px;
-    margin-bottom: 6px;
+    margin-bottom: 0;
+  }
+
+  .card-stock-tag {
+    font-size: 10px;
+    padding: 1px 6px;
   }
 
   .minimal-prod-footer {

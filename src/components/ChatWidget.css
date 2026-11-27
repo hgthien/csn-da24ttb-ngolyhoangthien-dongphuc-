@@ -1,4 +1,3 @@
-/* Hallmark · v2.0.0 | Live Chat Widget with Atelier Workshop */
 .chat-widget-root {
   position: fixed;
   bottom: 24px;
@@ -7,7 +6,6 @@
   font-family: inherit;
 }
 
-/* NÚT BONG BÓNG MỞ CHAT */
 .chat-toggle-btn {
   position: relative;
   width: 54px;
@@ -34,7 +32,6 @@
   transform: scale(0.96);
 }
 
-/* CHẤM XANH TRỰC TUYẾN */
 .chat-online-pulse {
   position: absolute;
   top: 3px;
@@ -77,7 +74,6 @@
   border: 2px solid #ffffff;
 }
 
-/* KHUNG TRÒ CHUYỆN (WINDOW BOX) */
 .chat-window-box {
   position: absolute;
   bottom: 68px;
@@ -106,7 +102,6 @@
   }
 }
 
-/* HEADER KHUNG CHAT */
 .chat-header {
   background-color: var(--brand-primary, #590907);
   color: #ffffff;
@@ -187,7 +182,6 @@
   background-color: rgba(255, 255, 255, 0.15);
 }
 
-/* SUB-BAR XÓA LỊCH SỬ */
 .chat-subbar {
   background-color: #EAE4D8;
   border-bottom: 1px solid #D8D0C2;
@@ -226,7 +220,6 @@
   border-color: #590907;
 }
 
-/* BODY KHUNG CHAT */
 .chat-body {
   flex: 1;
   background-color: var(--bg-page, #F7F5F0);
@@ -254,7 +247,6 @@
   margin-bottom: 2px;
 }
 
-/* BONG BÓNG TIN NHẮN */
 .chat-bubble-row {
   display: flex;
   align-items: flex-end;
@@ -335,7 +327,6 @@
   font-weight: 500;
 }
 
-/* TYPING INDICATOR */
 .typing-indicator-box {
   display: flex;
   align-items: center;
@@ -366,7 +357,6 @@
   margin-left: 4px;
 }
 
-/* GỢI Ý HỎI NHANH */
 .chat-quick-section {
   margin-top: 6px;
   padding-top: 6px;
@@ -411,7 +401,6 @@
   cursor: not-allowed;
 }
 
-/* FOOTER INPUT */
 .chat-footer-form {
   padding: 10px 12px;
   background-color: #ffffff;
@@ -475,7 +464,6 @@
   cursor: not-allowed;
 }
 
-/* RESPONSIVE MOBILE */
 @media (max-width: 600px) {
   .chat-widget-root {
     bottom: 16px;

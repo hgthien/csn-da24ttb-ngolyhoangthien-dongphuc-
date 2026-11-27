@@ -9,15 +9,53 @@ import {
   FiX,
   FiAlertCircle,
   FiRefreshCw,
-  FiAlertTriangle
+  FiAlertTriangle,
+  FiTruck,
+  FiCreditCard,
+  FiSmartphone,
+  FiCopy,
+  FiCheck
 } from 'react-icons/fi';
 import { defaultProducts } from '../data/productsData';
-import { reconcileCartItemsWithCatalog, syncCartPricingByProductId } from '../utils/flashSale';
+import {
+  reconcileCartItemsWithCatalog,
+  syncCartPricingByProductId,
+  getProductStock,
+  applyStockUpdatesToProducts
+} from '../utils/flashSale';
 import { showToast } from '../utils/toast';
 import './Cart.css';
 
 const VN_PHONE_REGEX = /^(0[3|5|7|8|9])+([0-9]{8})$/;
 const BASE_SIZE_OPTIONS = ['S', 'M', 'L', 'XL', '2XL', '3XL', 'Oversize', 'Tiêu chuẩn'];
+const ADMIN_ORDER_BLOCK_MSG =
+  'Tài khoản Quản trị viên không thể đặt hàng. Vui lòng sử dụng tài khoản khách hàng.';
+
+const PAYMENT_OPTIONS = [
+  {
+    id: 'COD',
+    title: 'Thanh toán khi nhận hàng (COD)',
+    desc: 'Kiểm tra đồng phục trước khi thanh toán.',
+    icon: FiTruck
+  },
+  {
+    id: 'Chuyển khoản ngân hàng',
+    title: 'Chuyển khoản ngân hàng',
+    desc: 'Chuyển khoản trực tiếp qua tài khoản ngân hàng của xưởng.',
+    icon: FiCreditCard
+  },
+  {
+    id: 'Ví MoMo',
+    title: 'Ví điện tử MoMo',
+    desc: 'Quét mã hoặc chuyển nhanh qua ví MoMo.',
+    icon: FiSmartphone
+  }
+];
+
+function getCartItemKey(item) {
+  if (!item || typeof item !== 'object') return '';
+  return `${String(item.id)}::${item.size || 'Tiêu chuẩn'}`;
+}
 
 function mergeCartItemPair(target, incoming) {
   const combinedQty = (Number(target.quantity) || 0) + (Number(incoming.quantity) || 0);
@@ -66,7 +104,7 @@ function mergeDuplicateCartItems(list) {
     if (!rawItem || typeof rawItem !== 'object') continue;
     const normalizedSize = rawItem.size || 'Tiêu chuẩn';
     const qty = Math.max(1, Number(rawItem.quantity) || 1);
-    const key = `${String(rawItem.id)}::${normalizedSize}`;
+    const key = getCartItemKey({ ...rawItem, size: normalizedSize });
 
     if (indexByKey.has(key)) {
       const existingIdx = indexByKey.get(key);
@@ -117,6 +155,12 @@ function Cart() {
       return [];
     }
   });
+  const [selectedKeys, setSelectedKeys] = useState(() => cartItems.map(getCartItemKey));
+  const knownKeysRef = useRef(null);
+  if (knownKeysRef.current === null) {
+    knownKeysRef.current = new Set(cartItems.map(getCartItemKey));
+  }
+  const selectAllRef = useRef(null);
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [phoneError, setPhoneError] = useState('');
   const [checkoutError, setCheckoutError] = useState('');
@@ -124,6 +168,9 @@ function Cart() {
   const submitLockRef = useRef(false);
   const [serverOffline, setServerOffline] = useState(false);
   const [isCheckingServer, setIsCheckingServer] = useState(false);
+  const [copiedField, setCopiedField] = useState('');
+  const [transferConfirmed, setTransferConfirmed] = useState(false);
+  const copyTimerRef = useRef(null);
 
   const [customerInfo, setCustomerInfo] = useState(() => {
     const loggedUser = getLoggedInUserFromStorage();
@@ -133,7 +180,7 @@ function Cart() {
         phone: loggedUser.phone || '',
         address: loggedUser.address || '',
         note: '',
-        paymentMethod: 'COD (Thanh toán khi nhận hàng)'
+        paymentMethod: 'COD'
       };
     }
     return {
@@ -141,11 +188,56 @@ function Cart() {
       phone: '',
       address: '',
       note: '',
-      paymentMethod: 'COD (Thanh toán khi nhận hàng)'
+      paymentMethod: 'COD'
     };
   });
 
   const navigate = useNavigate();
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyValue = async (text, label, fieldKey) => {
+    const cleanText = String(text || '');
+    if (!cleanText) return;
+    let copiedOk = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext !== false) {
+        await navigator.clipboard.writeText(cleanText);
+        copiedOk = true;
+      }
+    } catch {
+      copiedOk = false;
+    }
+
+    if (!copiedOk) {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = cleanText;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        copiedOk = document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        copiedOk = false;
+      }
+    }
+
+    if (copiedOk) {
+      setCopiedField(fieldKey);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedField(''), 1800);
+      showToast(`Đã sao chép ${label}: ${cleanText}`, 'success');
+    } else {
+      showToast(`Không thể tự sao chép. Vui lòng chép thủ công: ${cleanText}`, 'warning');
+    }
+  };
 
   const readNormalizedCart = useCallback((catalogList) => {
     try {
@@ -221,6 +313,44 @@ function Cart() {
   }, [checkCartAndServer, readNormalizedCart]);
 
   useEffect(() => {
+    const currentKeys = cartItems.map(getCartItemKey);
+    const currentKeySet = new Set(currentKeys);
+
+    const newlyAddedKeys = [];
+    currentKeys.forEach((key) => {
+      if (!knownKeysRef.current.has(key)) {
+        knownKeysRef.current.add(key);
+        newlyAddedKeys.push(key);
+      }
+    });
+
+    Array.from(knownKeysRef.current).forEach((key) => {
+      if (!currentKeySet.has(key)) {
+        knownKeysRef.current.delete(key);
+      }
+    });
+
+    setSelectedKeys((prev) => {
+      const filtered = prev.filter((key) => currentKeySet.has(key));
+      const filteredSet = new Set(filtered);
+      const next = [...filtered];
+      newlyAddedKeys.forEach((key) => {
+        if (!filteredSet.has(key)) {
+          filteredSet.add(key);
+          next.push(key);
+        }
+      });
+      if (
+        next.length === prev.length &&
+        next.every((key, idx) => key === prev[idx])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [cartItems]);
+
+  useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && showCheckoutModal && !isSubmitting) {
         setShowCheckoutModal(false);
@@ -242,10 +372,30 @@ function Cart() {
   const updateQuantity = (index, delta) => {
     if (isSubmitting) return;
     const updated = [...cartItems];
-    if (!updated[index]) return;
-    const newQty = (Number(updated[index].quantity) || 0) + delta;
+    const targetItem = updated[index];
+    if (!targetItem) return;
+
+    const newQty = (Number(targetItem.quantity) || 0) + delta;
     if (newQty < 1) return;
-    updated[index] = { ...updated[index], quantity: newQty };
+
+    if (delta > 0) {
+      const currentProductTotalQty = updated
+        .filter((item) => String(item.id) === String(targetItem.id))
+        .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+      const availableStock = getProductStock(targetItem, catalogProductsRef.current);
+
+      if (currentProductTotalQty + delta > availableStock) {
+        showToast(
+          availableStock <= 0
+            ? `Sản phẩm "${targetItem.name}" hiện đã hết hàng trong kho!`
+            : `Không thể tăng thêm! Tổng số lượng "${targetItem.name}" (gộp các size) tối đa là ${availableStock} sản phẩm theo tồn kho.`,
+          'warning'
+        );
+        return;
+      }
+    }
+
+    updated[index] = { ...targetItem, quantity: newQty };
     syncCart(updated);
   };
 
@@ -257,6 +407,22 @@ function Cart() {
 
     const currentSize = currentItem.size || 'Tiêu chuẩn';
     if (currentSize === newSize) return;
+
+    const oldKey = getCartItemKey(currentItem);
+    const newKey = getCartItemKey({ ...currentItem, size: newSize });
+
+    knownKeysRef.current.add(newKey);
+    knownKeysRef.current.delete(oldKey);
+    setSelectedKeys((prev) => {
+      const prevSet = new Set(prev);
+      const wasOldSelected = prevSet.has(oldKey);
+      const wasNewSelected = prevSet.has(newKey);
+      const next = prev.filter((k) => k !== oldKey && k !== newKey);
+      if (wasOldSelected || wasNewSelected) {
+        next.push(newKey);
+      }
+      return next;
+    });
 
     const duplicateIndex = updated.findIndex(
       (item, idx) =>
@@ -283,20 +449,80 @@ function Cart() {
   const removeItem = (index) => {
     if (isSubmitting) return;
     const target = cartItems[index];
+    if (target) {
+      const removedKey = getCartItemKey(target);
+      knownKeysRef.current.delete(removedKey);
+      setSelectedKeys((prev) => prev.filter((k) => k !== removedKey));
+    }
     const updated = cartItems.filter((_, idx) => idx !== index);
     syncCart(updated);
     showToast(`Đã xóa "${target?.name || 'mẫu áo'}" khỏi giỏ hàng.`, 'warning');
   };
 
-  const totalQuantity = cartItems.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
-  const totalAmount = cartItems.reduce(
+  const selectedKeySet = new Set(selectedKeys);
+  const selectedItems = cartItems.filter((item) => selectedKeySet.has(getCartItemKey(item)));
+  const isAllSelected = cartItems.length > 0 && selectedItems.length === cartItems.length;
+  const isSomeSelected = selectedItems.length > 0 && !isAllSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = isSomeSelected;
+    }
+  }, [isSomeSelected]);
+
+  const toggleSelectItem = (item) => {
+    if (isSubmitting) return;
+    const key = getCartItemKey(item);
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const toggleSelectAll = () => {
+    if (isSubmitting || cartItems.length === 0) return;
+    if (isAllSelected) {
+      setSelectedKeys([]);
+    } else {
+      setSelectedKeys(cartItems.map(getCartItemKey));
+    }
+  };
+
+  const totalQuantity = selectedItems.reduce(
+    (sum, item) => sum + (Number(item.quantity) || 0),
+    0
+  );
+  const totalAmount = selectedItems.reduce(
     (sum, item) => sum + (Number(item.price) || 0) * (Number(item.quantity) || 0),
     0
   );
 
+  const isMomoTransfer = customerInfo.paymentMethod === 'Ví MoMo';
+  const showTransferPanel =
+    customerInfo.paymentMethod === 'Chuyển khoản ngân hàng' || isMomoTransfer;
+
   const handleConfirmOrder = async (e) => {
     e.preventDefault();
-    if (isSubmitting || submitLockRef.current || cartItems.length === 0) {
+    if (isSubmitting || submitLockRef.current) {
+      return;
+    }
+
+    const loggedUser = getLoggedInUserFromStorage();
+    if (loggedUser?.role === 'admin') {
+      setCheckoutError(ADMIN_ORDER_BLOCK_MSG);
+      showToast(ADMIN_ORDER_BLOCK_MSG, 'warning');
+      return;
+    }
+
+    if (selectedItems.length === 0) {
+      showToast('Vui lòng chọn ít nhất 1 sản phẩm để đặt may!', 'warning');
+      return;
+    }
+
+    if (showTransferPanel && !transferConfirmed) {
+      const msg =
+        'Vui lòng tích xác nhận đã chuyển khoản đúng số tiền và nội dung trước khi đặt hàng!';
+      setCheckoutError(msg);
+      showToast(msg, 'warning');
       return;
     }
 
@@ -317,14 +543,30 @@ function Cart() {
     submitLockRef.current = true;
     setIsSubmitting(true);
 
+    let liveCatalog = catalogProductsRef.current;
+    try {
+      const catalogRes = await fetch('http://localhost:3000/products');
+      if (catalogRes.ok) {
+        const catalogData = await catalogRes.json();
+        const catalogList = Array.isArray(catalogData)
+          ? catalogData
+          : catalogData?.products || [];
+        if (catalogList.length > 0) {
+          liveCatalog = catalogList;
+          catalogProductsRef.current = catalogList;
+        }
+      }
+    } catch {
+    }
+
     const now = new Date();
     const orderId = 'THIEN-' + Math.floor(1000 + Math.random() * 9000);
     const orderDateStr = now.toLocaleString('vi-VN');
-    const loggedUser = getLoggedInUserFromStorage();
+    const userId = loggedUser?.id ? String(loggedUser.id).trim() : '';
     const userPhone = loggedUser?.phone ? String(loggedUser.phone).trim() : '';
     const userEmail = loggedUser?.email ? String(loggedUser.email).trim() : '';
 
-    const orderItems = cartItems.map((item) => {
+    const orderItems = selectedItems.map((item) => {
       const unitPrice = Math.max(0, Math.round(Number(item.price) || 0));
       const origPrice = Math.max(0, Math.round(Number(item.originalPrice) || unitPrice));
       const isFlash = Boolean(item.isFlashSale) && origPrice > unitPrice;
@@ -350,6 +592,29 @@ function Cart() {
       };
     });
 
+    const requestedQtyByProductId = new Map();
+    for (const item of orderItems) {
+      const key = String(item.id);
+      requestedQtyByProductId.set(key, (requestedQtyByProductId.get(key) || 0) + item.quantity);
+    }
+
+    for (const [productId, requestedQty] of requestedQtyByProductId.entries()) {
+      const matchedItem = selectedItems.find((item) => String(item.id) === productId);
+      const availableStock = getProductStock(matchedItem || { id: productId }, liveCatalog);
+      if (requestedQty > availableStock) {
+        const msg =
+          availableStock <= 0
+            ? `Mẫu "${matchedItem?.name || productId}" hiện đã hết hàng trong kho. Vui lòng cập nhật lại giỏ hàng!`
+            : `Mẫu "${matchedItem?.name || productId}" chỉ còn ${availableStock} sản phẩm trong kho (bạn đang đặt ${requestedQty}). Vui lòng giảm số lượng!`;
+        setCheckoutError(msg);
+        showToast(msg, 'error');
+        setCartItems(readNormalizedCart(liveCatalog));
+        setIsSubmitting(false);
+        submitLockRef.current = false;
+        return;
+      }
+    }
+
     const orderTotalQty = orderItems.reduce((sum, item) => sum + item.quantity, 0);
     const orderTotalAmount = orderItems.reduce(
       (sum, item) => sum + item.price * item.quantity,
@@ -360,6 +625,7 @@ function Cart() {
       id: orderId,
       createdAt: now.toISOString(),
       orderDate: orderDateStr,
+      ...(userId ? { userId } : {}),
       ...(userPhone ? { userPhone } : {}),
       ...(userEmail ? { userEmail } : {}),
       customer: {
@@ -367,12 +633,12 @@ function Cart() {
         phone: cleanPhone,
         address: customerInfo.address.trim(),
         note: customerInfo.note?.trim() || '',
-        paymentMethod: customerInfo.paymentMethod || 'COD (Thanh toán khi nhận hàng)'
+        paymentMethod: customerInfo.paymentMethod || 'COD'
       },
       items: orderItems,
       totalQuantity: orderTotalQty,
       totalAmount: orderTotalAmount,
-      status: 'Đang xử lý'
+      status: showTransferPanel ? 'Chờ xác nhận thanh toán' : 'Đang xử lý'
     };
 
     let savedToServer = false;
@@ -397,6 +663,47 @@ function Cart() {
       canonicalOrder = draftOrder;
     }
 
+    if (savedToServer) {
+      const updatedStocks = {};
+      await Promise.all(
+        Array.from(requestedQtyByProductId.entries()).map(async ([productId, boughtQty]) => {
+          try {
+            const prodRes = await fetch(
+              `http://localhost:3000/products/${encodeURIComponent(productId)}`
+            );
+            const serverProd = prodRes.ok ? await prodRes.json() : null;
+            const currentStock = serverProd
+              ? getProductStock(serverProd, liveCatalog)
+              : getProductStock({ id: productId }, liveCatalog);
+            const nextStock = Math.max(0, currentStock - boughtQty);
+
+            const patchRes = await fetch(
+              `http://localhost:3000/products/${encodeURIComponent(productId)}`,
+              {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stock: nextStock })
+              }
+            );
+            if (patchRes.ok) {
+              updatedStocks[productId] = nextStock;
+            }
+          } catch {
+          }
+        })
+      );
+
+      if (Object.keys(updatedStocks).length > 0) {
+        catalogProductsRef.current = applyStockUpdatesToProducts(
+          catalogProductsRef.current,
+          updatedStocks
+        );
+        window.dispatchEvent(
+          new CustomEvent('productsUpdated', { detail: { updatedStocks } })
+        );
+      }
+    }
+
     try {
       const existingOrders = JSON.parse(localStorage.getItem('orders')) || [];
       const deduped = existingOrders.filter(
@@ -405,14 +712,22 @@ function Cart() {
       localStorage.setItem('orders', JSON.stringify([canonicalOrder, ...deduped]));
     } catch {}
 
-    syncCart([]);
+    const purchasedKeySet = new Set(selectedItems.map(getCartItemKey));
+    const remainingCartItems = cartItems.filter(
+      (item) => !purchasedKeySet.has(getCartItemKey(item))
+    );
+    purchasedKeySet.forEach((k) => knownKeysRef.current.delete(k));
+    setSelectedKeys((prev) => prev.filter((k) => !purchasedKeySet.has(k)));
+    syncCart(remainingCartItems);
+    setTransferConfirmed(false);
     setShowCheckoutModal(false);
 
     const recentReceipt = {
       id: canonicalOrder.id,
       time: canonicalOrder.orderDate || orderDateStr,
-      totalAmount: Number(canonicalOrder.totalAmount) || totalAmount,
+      totalAmount: Number(canonicalOrder.totalAmount) || orderTotalAmount,
       offline: !savedToServer,
+      ...(userId ? { userId } : {}),
       ...(userPhone ? { userPhone } : {}),
       ...(userEmail ? { userEmail } : {}),
       recipientPhone: cleanPhone
@@ -426,7 +741,9 @@ function Cart() {
     if (savedToServer) {
       setServerOffline(false);
       showToast(
-        `Đặt hàng thành công! Mã đơn: #${canonicalOrder.id} • Thời gian: ${recentReceipt.time}`,
+        showTransferPanel
+          ? 'Đặt hàng thành công! Xưởng sẽ kiểm tra giao dịch chuyển khoản và xác nhận đơn của bạn.'
+          : `Đặt hàng thành công! Mã đơn: #${canonicalOrder.id} • Thời gian: ${recentReceipt.time}`,
         'success',
         6000
       );
@@ -442,6 +759,75 @@ function Cart() {
     setIsSubmitting(false);
     navigate('/tai-khoan', { state: { recentOrder: recentReceipt } });
   };
+
+  const cleanGuestPhone = (customerInfo.phone || '').replace(/\D/g, '');
+  const transferContentText = cleanGuestPhone
+    ? `THIEN OUTFITS ${cleanGuestPhone}`
+    : 'THIEN OUTFITS <SĐT khách>';
+
+  const transferRows = isMomoTransfer
+    ? [
+        {
+          key: 'momo-bank',
+          label: 'Ngân hàng / Kênh nhận',
+          value: 'VPBank (MoMo - Túi Thần Tài)'
+        },
+        {
+          key: 'momo-owner',
+          label: 'Tên người nhận',
+          value: 'MOMO - TKTH NGO LY HOANG THIEN'
+        },
+        {
+          key: 'momo-acc',
+          label: 'Số tài khoản',
+          value: '01MMTTT0071087497',
+          copyValue: '01MMTTT0071087497',
+          copyLabel: 'Số tài khoản MoMo'
+        },
+        {
+          key: 'momo-amount',
+          label: 'Số tiền',
+          value: `${totalAmount.toLocaleString('vi-VN')} đ`,
+          copyValue: String(totalAmount),
+          copyLabel: 'Số tiền',
+          highlight: true
+        },
+        {
+          key: 'momo-note',
+          label: 'Lời nhắn',
+          value: transferContentText,
+          copyValue: transferContentText,
+          copyLabel: 'Lời nhắn chuyển tiền',
+          highlight: true
+        }
+      ]
+    : [
+        { key: 'bank-name', label: 'Ngân hàng', value: 'MB Bank' },
+        { key: 'bank-owner', label: 'Chủ tài khoản', value: 'NGO LY HOANG THIEN' },
+        {
+          key: 'bank-acc',
+          label: 'Số tài khoản',
+          value: '0921465246',
+          copyValue: '0921465246',
+          copyLabel: 'Số tài khoản'
+        },
+        {
+          key: 'bank-amount',
+          label: 'Số tiền',
+          value: `${totalAmount.toLocaleString('vi-VN')} đ`,
+          copyValue: String(totalAmount),
+          copyLabel: 'Số tiền',
+          highlight: true
+        },
+        {
+          key: 'bank-note',
+          label: 'Nội dung chuyển khoản',
+          value: transferContentText,
+          copyValue: transferContentText,
+          copyLabel: 'Nội dung chuyển khoản',
+          highlight: true
+        }
+      ];
 
   const checkoutModalContent = showCheckoutModal ? (
     <div
@@ -471,18 +857,17 @@ function Cart() {
           Kiểm tra lại danh sách mẫu đồng phục và điền thông tin liên hệ để xưởng xác nhận đơn.
         </p>
 
-        {/* BẢNG RÀ SOÁT ĐƠN HÀNG TRƯỚC KHI ĐẶT */}
         <div className="checkout-review-box">
           <div className="checkout-review-heading">
             <span>Rà soát đơn hàng ({totalQuantity} sản phẩm)</span>
             <strong>{totalAmount.toLocaleString('vi-VN')} đ</strong>
           </div>
           <div className="checkout-review-items">
-            {cartItems.map((item, idx) => {
+            {selectedItems.map((item) => {
               const unitPrice = Number(item.price) || 0;
               const qty = Number(item.quantity) || 0;
               return (
-                <div key={`review-${item.id}-${idx}`} className="checkout-review-row">
+                <div key={`review-${getCartItemKey(item)}`} className="checkout-review-row">
                   <div className="review-row-main">
                     <span className="review-item-name">{item.name}</span>
                     <span className="review-item-meta">
@@ -564,19 +949,125 @@ function Cart() {
 
           <div className="form-group">
             <label>Phương thức thanh toán</label>
-            <select
-              value={customerInfo.paymentMethod}
-              onChange={(e) =>
-                setCustomerInfo({ ...customerInfo, paymentMethod: e.target.value })
-              }
+            <div
+              className="payment-options-group"
+              role="radiogroup"
+              aria-label="Phương thức thanh toán"
             >
-              <option value="COD (Thanh toán khi nhận hàng)">
-                COD (Thanh toán khi nhận hàng)
-              </option>
-              <option value="Chuyển khoản ngân hàng / Ví MoMo">
-                Chuyển khoản ngân hàng / Ví MoMo
-              </option>
-            </select>
+              {PAYMENT_OPTIONS.map((option) => {
+                const IconComponent = option.icon;
+                const isSelected = customerInfo.paymentMethod === option.id;
+                return (
+                  <label
+                    key={option.id}
+                    className={`payment-option-card ${isSelected ? 'active' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name="paymentMethod"
+                      className="payment-radio-native"
+                      value={option.id}
+                      checked={isSelected}
+                      disabled={isSubmitting}
+                      onChange={() => {
+                        setCustomerInfo({ ...customerInfo, paymentMethod: option.id });
+                        setTransferConfirmed(false);
+                        if (checkoutError) setCheckoutError('');
+                      }}
+                    />
+                    <span className="payment-option-icon" aria-hidden="true">
+                      <IconComponent size={18} />
+                    </span>
+                    <span className="payment-option-body">
+                      <strong className="payment-option-title">{option.title}</strong>
+                      <span className="payment-option-desc">{option.desc}</span>
+                    </span>
+                    <span className="payment-radio-indicator" aria-hidden="true" />
+                  </label>
+                );
+              })}
+            </div>
+
+            {showTransferPanel && (
+              <div className="payment-transfer-panel" role="region" aria-label="Thông tin chuyển khoản">
+                <div className="payment-transfer-header">
+                  <span>
+                    {isMomoTransfer
+                      ? 'Thông tin thanh toán qua Ví MoMo'
+                      : 'Thông tin chuyển khoản ngân hàng'}
+                  </span>
+                </div>
+
+                <div className="payment-transfer-grid">
+                  <div className="payment-transfer-rows">
+                    {transferRows.map((row) => {
+                      const isCopied = copiedField === row.key;
+                      return (
+                        <div key={row.key} className="payment-transfer-row">
+                          <span className="transfer-row-label">{row.label}:</span>
+                          <div className="transfer-row-val-wrap">
+                            <strong
+                              className={`transfer-row-value ${
+                                row.highlight ? 'is-highlight' : ''
+                              }`}
+                            >
+                              {row.value}
+                            </strong>
+                            {row.copyValue && (
+                              <button
+                                type="button"
+                                className={`payment-copy-btn ${isCopied ? 'copied' : ''}`}
+                                onClick={() =>
+                                  handleCopyValue(row.copyValue, row.copyLabel, row.key)
+                                }
+                              >
+                                {isCopied ? <FiCheck size={12} /> : <FiCopy size={12} />}
+                                <span>{isCopied ? 'Đã chép' : 'Sao chép'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="payment-qr-box">
+                    <img
+                      src={isMomoTransfer ? '/images/qr-momo.jpg' : '/images/qr-mbbank.jpg'}
+                      alt={
+                        isMomoTransfer
+                          ? 'Mã QR Ví MoMo - NGO LY HOANG THIEN'
+                          : 'Mã QR MB Bank - NGO LY HOANG THIEN'
+                      }
+                      className="payment-qr-img"
+                    />
+                    <span className="payment-qr-caption">
+                      {isMomoTransfer
+                        ? 'QR Ví MoMo • NGO LY HOANG THIEN'
+                        : 'QR MB Bank • NGO LY HOANG THIEN'}
+                    </span>
+                  </div>
+                </div>
+
+                <label
+                  className={`transfer-confirm-check ${transferConfirmed ? 'is-checked' : ''}`}
+                >
+                  <input
+                    type="checkbox"
+                    className="cart-checkbox-input"
+                    checked={transferConfirmed}
+                    disabled={isSubmitting}
+                    onChange={(e) => {
+                      setTransferConfirmed(e.target.checked);
+                      if (checkoutError) setCheckoutError('');
+                    }}
+                  />
+                  <span>
+                    Tôi xác nhận đã quét mã và chuyển khoản đúng số tiền, nội dung trên.
+                  </span>
+                </label>
+              </div>
+            )}
           </div>
 
           <div className="form-group">
@@ -591,7 +1082,11 @@ function Cart() {
             />
           </div>
 
-          <button type="submit" className="btn-confirm-order" disabled={isSubmitting}>
+          <button
+            type="submit"
+            className="btn-confirm-order"
+            disabled={isSubmitting || (showTransferPanel && !transferConfirmed)}
+          >
             <FiCheckCircle size={18} />
             {isSubmitting
               ? 'ĐANG GỬI ĐƠN HÀNG...'
@@ -659,7 +1154,34 @@ function Cart() {
         ) : (
           <div className="cart-content-grid">
             <div className="cart-items-list">
+              <div className="cart-select-toolbar">
+                <label className="cart-select-all-label">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    className="cart-checkbox-input"
+                    checked={isAllSelected}
+                    disabled={isSubmitting || cartItems.length === 0}
+                    onChange={toggleSelectAll}
+                  />
+                  <span className="cart-select-all-text">
+                    Chọn tất cả ({selectedItems.length}/{cartItems.length} sản phẩm)
+                  </span>
+                </label>
+                {selectedItems.length > 0 ? (
+                  <span className="cart-selected-chip">
+                    Đã chọn {totalQuantity} áo • {totalAmount.toLocaleString('vi-VN')} đ
+                  </span>
+                ) : (
+                  <span className="cart-selected-chip is-empty">
+                    Chưa chọn sản phẩm nào
+                  </span>
+                )}
+              </div>
+
               {cartItems.map((item, idx) => {
+                const itemKey = getCartItemKey(item);
+                const isSelected = selectedKeySet.has(itemKey);
                 const unitPrice = Number(item.price) || 0;
                 const qty = Number(item.quantity) || 0;
                 const itemSizeOptions = Array.from(
@@ -671,7 +1193,23 @@ function Cart() {
                 );
 
                 return (
-                  <div key={`${item.id}-${item.size || 'Tiêu chuẩn'}`} className="cart-item-card">
+                  <div
+                    key={itemKey}
+                    className={`cart-item-card ${isSelected ? 'is-selected' : 'is-unselected'}`}
+                  >
+                    <label
+                      className="cart-item-select-control"
+                      aria-label={`Chọn ${item.name} size ${item.size || 'Tiêu chuẩn'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="cart-checkbox-input"
+                        checked={isSelected}
+                        disabled={isSubmitting}
+                        onChange={() => toggleSelectItem(item)}
+                      />
+                    </label>
+
                     <div className="cart-item-img-box">
                       <img src={item.image} alt={item.name} />
                     </div>
@@ -763,23 +1301,29 @@ function Cart() {
               <h3 className="summary-heading">TÓM TẮT & RÀ SOÁT ĐƠN</h3>
 
               <div className="summary-items-review">
-                {cartItems.map((item, idx) => {
-                  const unitPrice = Number(item.price) || 0;
-                  const qty = Number(item.quantity) || 0;
-                  return (
-                    <div key={`sum-${item.id}-${idx}`} className="summary-line-item">
-                      <div className="summary-line-left">
-                        <span className="summary-line-title">{item.name}</span>
-                        <span className="summary-line-sub">
-                          Size: {item.size || 'Tiêu chuẩn'} • {unitPrice.toLocaleString('vi-VN')}đ × {qty}
-                        </span>
+                {selectedItems.length === 0 ? (
+                  <div className="summary-empty-selection">
+                    Chưa tích chọn sản phẩm nào. Vui lòng chọn ít nhất 1 sản phẩm ở danh sách bên cạnh để đặt may.
+                  </div>
+                ) : (
+                  selectedItems.map((item) => {
+                    const unitPrice = Number(item.price) || 0;
+                    const qty = Number(item.quantity) || 0;
+                    return (
+                      <div key={`sum-${getCartItemKey(item)}`} className="summary-line-item">
+                        <div className="summary-line-left">
+                          <span className="summary-line-title">{item.name}</span>
+                          <span className="summary-line-sub">
+                            Size: {item.size || 'Tiêu chuẩn'} • {unitPrice.toLocaleString('vi-VN')}đ × {qty}
+                          </span>
+                        </div>
+                        <strong className="summary-line-subprice">
+                          {(unitPrice * qty).toLocaleString('vi-VN')} đ
+                        </strong>
                       </div>
-                      <strong className="summary-line-subprice">
-                        {(unitPrice * qty).toLocaleString('vi-VN')} đ
-                      </strong>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
 
               <div className="summary-divider"></div>
@@ -809,11 +1353,22 @@ function Cart() {
               <button
                 type="button"
                 className="btn-checkout-main"
-                disabled={isSubmitting || cartItems.length === 0}
+                disabled={isSubmitting || selectedItems.length === 0}
                 onClick={() => {
+                  if (selectedItems.length === 0) {
+                    showToast('Vui lòng chọn ít nhất 1 sản phẩm để đặt may!', 'warning');
+                    return;
+                  }
                   submitLockRef.current = false;
                   setIsSubmitting(false);
-                  setCheckoutError('');
+                  setTransferConfirmed(false);
+                  const currentAccount = getLoggedInUserFromStorage();
+                  if (currentAccount?.role === 'admin') {
+                    setCheckoutError(ADMIN_ORDER_BLOCK_MSG);
+                    showToast(ADMIN_ORDER_BLOCK_MSG, 'warning');
+                  } else {
+                    setCheckoutError('');
+                  }
                   setPhoneError('');
                   setShowCheckoutModal(true);
                 }}

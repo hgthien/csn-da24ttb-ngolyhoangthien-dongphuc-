@@ -362,11 +362,132 @@ export function getProductRatingSummary(productId) {
   };
 }
 
-export function addProductReview(productId, { reviewerName, rating, comment, size }) {
+function normalizePhone(val) {
+  return String(val || '').replace(/\D/g, '').trim();
+}
+
+function normalizeEmail(val) {
+  return String(val || '').trim().toLowerCase();
+}
+
+export function getCurrentLoggedInUser() {
+  try {
+    const raw =
+      localStorage.getItem('thien_user') ||
+      localStorage.getItem('userProfile') ||
+      localStorage.getItem('currentUser');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || parsed.isLoggedIn === false) {
+      return null;
+    }
+    const id = String(parsed.id ?? '').trim();
+    const email = normalizeEmail(parsed.email);
+    const phone = normalizePhone(parsed.phone);
+    const fullName = String(parsed.fullName || parsed.name || '').trim();
+    if (!parsed.isLoggedIn && !id && !email && !phone) {
+      return null;
+    }
+    return {
+      ...parsed,
+      id,
+      email,
+      rawEmail: String(parsed.email || '').trim(),
+      phone,
+      fullName
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function doesOrderBelongToUserForReview(order, user) {
+  if (!order || !user) return false;
+
+  const userId = String(user.id || '').trim();
+  const orderUserId = String(order.userId ?? '').trim();
+  if (userId && orderUserId && userId === orderUserId) {
+    return true;
+  }
+
+  const userEmail = normalizeEmail(user.email);
+  const orderEmail = normalizeEmail(order.userEmail || order.email || order.customer?.email);
+  if (userEmail && orderEmail && userEmail === orderEmail) {
+    return true;
+  }
+
+  const userPhone = normalizePhone(user.phone);
+  const orderUserPhone = normalizePhone(order.userPhone);
+  const orderRecipientPhone = normalizePhone(order.phone || order.customer?.phone);
+  if (userPhone) {
+    if (orderUserPhone && orderUserPhone === userPhone) return true;
+    if (orderRecipientPhone && orderRecipientPhone === userPhone) return true;
+  }
+
+  return false;
+}
+
+export function hasUserPurchasedProduct(orders, user, productId) {
+  if (!Array.isArray(orders) || !user || !productId) return false;
+  const targetId = String(productId).trim();
+
+  return orders.some((order) => {
+    if (!doesOrderBelongToUserForReview(order, user)) return false;
+    const normalizedStatus = String(order.status || '').trim().toLowerCase();
+    if (normalizedStatus === 'đã hủy' || normalizedStatus === 'cancelled') {
+      return false;
+    }
+    const items = Array.isArray(order.items) ? order.items : [];
+    return items.some((item) => String(item?.id ?? '').trim() === targetId);
+  });
+}
+
+export function hasUserReviewedProduct(productId, user) {
+  if (!productId || !user) return false;
+  const list = getReviewsByProductId(productId);
+  const targetUserId = String(user.id || '').trim();
+  const targetEmail = normalizeEmail(user.email);
+  const targetPhone = normalizePhone(user.phone);
+
+  return list.some((rev) => {
+    if (!rev || typeof rev !== 'object') return false;
+    const revUserId = String(rev.userId || '').trim();
+    const revEmail = normalizeEmail(rev.userEmail);
+    const revPhone = normalizePhone(rev.userPhone);
+
+    if (targetUserId && revUserId && targetUserId === revUserId) return true;
+    if (targetEmail && revEmail && targetEmail === revEmail) return true;
+    if (targetPhone && revPhone && targetPhone === revPhone) {
+      if (!targetEmail || !revEmail || targetEmail === revEmail) return true;
+    }
+    return false;
+  });
+}
+
+export function addProductReview(
+  productId,
+  { reviewerName, rating, comment, size, userEmail, userId, userPhone }
+) {
   const key = String(productId || '');
   if (!key) return [];
 
+  const currentUser = getCurrentLoggedInUser();
+  const resolvedUserId = String(userId ?? currentUser?.id ?? '').trim();
+  const resolvedEmail = normalizeEmail(userEmail ?? currentUser?.email);
+  const resolvedPhone = normalizePhone(userPhone ?? currentUser?.phone);
+
   const existing = getReviewsByProductId(key);
+  if (
+    (resolvedUserId || resolvedEmail || resolvedPhone) &&
+    hasUserReviewedProduct(key, {
+      id: resolvedUserId,
+      email: resolvedEmail,
+      phone: resolvedPhone
+    })
+  ) {
+    return existing;
+  }
+
   const now = new Date();
   const formattedDate = `${String(now.getHours()).padStart(2, '0')}:${String(
     now.getMinutes()
@@ -378,7 +499,10 @@ export function addProductReview(productId, { reviewerName, rating, comment, siz
     rating: Math.min(5, Math.max(1, Number(rating) || 5)),
     size: String(size || '').trim(),
     comment: String(comment || '').trim(),
-    createdDate: formattedDate
+    createdDate: formattedDate,
+    ...(resolvedUserId ? { userId: resolvedUserId } : {}),
+    ...(resolvedEmail ? { userEmail: resolvedEmail } : {}),
+    ...(resolvedPhone ? { userPhone: resolvedPhone } : {})
   };
 
   const updatedList = [newReview, ...existing];
@@ -388,7 +512,6 @@ export function addProductReview(productId, { reviewerName, rating, comment, siz
   try {
     localStorage.setItem(REVIEWS_STORAGE_KEY, JSON.stringify(storedMap));
   } catch {
-    // ignore storage quota errors
   }
 
   if (typeof window !== 'undefined') {
@@ -401,20 +524,7 @@ export function addProductReview(productId, { reviewerName, rating, comment, siz
 }
 
 export function getLoggedInReviewerName() {
-  try {
-    const raw =
-      localStorage.getItem('thien_user') ||
-      localStorage.getItem('userProfile') ||
-      localStorage.getItem('currentUser');
-    if (!raw) return '';
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && (parsed.isLoggedIn || parsed.fullName)) {
-      return String(parsed.fullName || parsed.name || '').trim();
-    }
-    return '';
-  } catch {
-    return '';
-  }
+  return getCurrentLoggedInUser()?.fullName || '';
 }
 
 export function useReviewsVersion() {

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import {
   FiUser, FiPhone, FiMail, FiMapPin, FiPackage, FiClock,
@@ -7,12 +8,83 @@ import {
   FiAlertTriangle, FiX, FiSearch
 } from 'react-icons/fi';
 import { showToast } from '../utils/toast';
+import { getProductStock } from '../utils/flashSale';
 import './Profile.css';
 
 const API_BASE_URL = 'http://localhost:3000';
+
+const INITIAL_CONFIRM_DIALOG = {
+  isOpen: false,
+  title: '',
+  message: '',
+  confirmText: 'Xác nhận',
+  onConfirm: null
+};
+
+const INITIAL_ADDRESS_EDITOR = {
+  resource: null,
+  id: null,
+  value: '',
+  error: '',
+  isSaving: false
+};
+
+const restoreStockForCancelledOrder = async (order) => {
+  if (!order || !Array.isArray(order.items) || order.items.length === 0) {
+    return {};
+  }
+
+  const qtyByProductId = new Map();
+  order.items.forEach((item) => {
+    if (!item || item.id === undefined || item.id === null) return;
+    const pid = String(item.id).trim();
+    const qty = Math.max(0, Math.floor(Number(item.quantity) || 0));
+    if (!pid || qty <= 0) return;
+    qtyByProductId.set(pid, (qtyByProductId.get(pid) || 0) + qty);
+  });
+
+  if (qtyByProductId.size === 0) return {};
+
+  const updatedStocks = {};
+  await Promise.all(
+    Array.from(qtyByProductId.entries()).map(async ([productId, restoredQty]) => {
+      try {
+        const prodRes = await fetch(
+          `${API_BASE_URL}/products/${encodeURIComponent(productId)}`
+        );
+        if (!prodRes.ok) return;
+        const serverProd = await prodRes.json();
+        const currentStock = getProductStock(serverProd);
+        const nextStock = Math.max(0, currentStock + restoredQty);
+
+        const patchRes = await fetch(
+          `${API_BASE_URL}/products/${encodeURIComponent(productId)}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ stock: nextStock })
+          }
+        );
+        if (patchRes.ok) {
+          updatedStocks[productId] = nextStock;
+        }
+      } catch {
+      }
+    })
+  );
+
+  if (Object.keys(updatedStocks).length > 0) {
+    window.dispatchEvent(
+      new CustomEvent('productsUpdated', { detail: { updatedStocks } })
+    );
+  }
+
+  return updatedStocks;
+};
 const VN_PHONE_REGEX = /^(0[3|5|7|8|9])+([0-9]{8})$/;
 
 const ADMIN_DEMO_USER = {
+  id: 'admin-thien',
   fullName: 'Quản trị viên Xưởng',
   phone: '0921465246',
   email: 'admin@thienoutfits.vn',
@@ -20,10 +92,22 @@ const ADMIN_DEMO_USER = {
   isLoggedIn: true
 };
 
-const STATUS_OPTIONS = ['Đang xử lý', 'Đã xác nhận', 'Hoàn thành', 'Đã hủy'];
+const ORDER_STATUS_OPTIONS = [
+  'Chờ xác nhận thanh toán',
+  'Đang xử lý',
+  'Đã xác nhận',
+  'Hoàn thành',
+  'Đã hủy'
+];
+const QUOTE_STATUS_OPTIONS = ['Đang xử lý', 'Đã xác nhận', 'Hoàn thành', 'Đã hủy'];
 
 function getStatusClass(status) {
   switch (status) {
+    case 'Chờ xác nhận thanh toán':
+    case 'Chờ tư vấn':
+    case 'Đang xử lý':
+      return 'processing';
+    case 'Đã báo giá':
     case 'Đã xác nhận':
       return 'confirmed';
     case 'Hoàn thành':
@@ -45,7 +129,6 @@ function formatRecordDate(record) {
         return d.toLocaleString('vi-VN');
       }
     } catch {
-      // ignore
     }
   }
   return record?.date || 'Vừa tạo';
@@ -59,8 +142,21 @@ function normalizeEmail(val) {
   return String(val || '').trim().toLowerCase();
 }
 
+function hasValidDeliveryAddress(record) {
+  if (!record || typeof record !== 'object') return false;
+  const candidates = [record.address, record.customer?.address];
+  return candidates.some((val) => {
+    const trimmed = String(val || '').trim();
+    return Boolean(trimmed) && trimmed !== 'Chưa cung cấp';
+  });
+}
+
 function doesOrderBelongToUser(order, user) {
   if (!order || !user) return false;
+
+  const currentUserId = String(user.id ?? '').trim();
+  const orderUserId = String(order.userId ?? '').trim();
+  if (currentUserId && orderUserId && currentUserId === orderUserId) return true;
 
   const currentPhone = normalizePhone(user.phone);
   const currentEmail = normalizeEmail(user.email);
@@ -248,12 +344,110 @@ function Profile() {
     }
   });
   const [activeTab, setActiveTab] = useState('ALL');
+  const [customerSectionTab, setCustomerSectionTab] = useState('ORDERS');
+  const [customerQuoteTab, setCustomerQuoteTab] = useState('ALL');
   const [adminSectionTab, setAdminSectionTab] = useState('ORDERS');
   const [adminStatusFilter, setAdminStatusFilter] = useState('ALL');
   const [adminSearchQuery, setAdminSearchQuery] = useState('');
   const [updatingKey, setUpdatingKey] = useState(null);
+  const [confirmDialog, setConfirmDialog] = useState(INITIAL_CONFIRM_DIALOG);
+  const [isConfirmRunning, setIsConfirmRunning] = useState(false);
+  const [addressEditor, setAddressEditor] = useState(INITIAL_ADDRESS_EDITOR);
   const [adminNotice, setAdminNotice] = useState(null);
   const toastTimerRef = useRef(null);
+
+  const closeConfirmDialog = () => {
+    if (isConfirmRunning) return;
+    setConfirmDialog(INITIAL_CONFIRM_DIALOG);
+  };
+
+  const handleConfirmAction = async () => {
+    if (isConfirmRunning) return;
+    const action = confirmDialog.onConfirm;
+    setIsConfirmRunning(true);
+    try {
+      if (typeof action === 'function') {
+        await action();
+      }
+    } finally {
+      setIsConfirmRunning(false);
+      setConfirmDialog(INITIAL_CONFIRM_DIALOG);
+    }
+  };
+
+  useEffect(() => {
+    if (!confirmDialog.isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !isConfirmRunning) {
+        setConfirmDialog(INITIAL_CONFIRM_DIALOG);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmDialog.isOpen, isConfirmRunning]);
+
+  const renderConfirmModal = () => {
+    if (!confirmDialog.isOpen) return null;
+
+    const modalMarkup = (
+      <div
+        className="profile-confirm-overlay"
+        onClick={closeConfirmDialog}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="profile-confirm-title"
+      >
+        <div
+          className="profile-confirm-modal"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="profile-confirm-close"
+            onClick={closeConfirmDialog}
+            disabled={isConfirmRunning}
+            aria-label="Đóng hộp thoại"
+          >
+            <FiX size={18} />
+          </button>
+
+          <div className="profile-confirm-icon" aria-hidden="true">
+            <FiAlertTriangle size={26} />
+          </div>
+
+          <h3 id="profile-confirm-title" className="profile-confirm-title">
+            {confirmDialog.title}
+          </h3>
+          <p className="profile-confirm-message">{confirmDialog.message}</p>
+
+          <div className="profile-confirm-actions">
+            <button
+              type="button"
+              className="profile-confirm-cancel-btn"
+              onClick={closeConfirmDialog}
+              disabled={isConfirmRunning}
+            >
+              Quay lại
+            </button>
+            <button
+              type="button"
+              className="profile-confirm-submit-btn"
+              onClick={handleConfirmAction}
+              disabled={isConfirmRunning}
+            >
+              {isConfirmRunning
+                ? 'Đang xử lý...'
+                : confirmDialog.confirmText || 'Xác nhận'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
+    return typeof document !== 'undefined'
+      ? createPortal(modalMarkup, document.body)
+      : modalMarkup;
+  };
 
   const showAdminToast = (message, type = 'success') => {
     setAdminNotice({ message, type });
@@ -274,10 +468,11 @@ function Profile() {
       .then(data => {
         setServerOnline(true);
         if (Array.isArray(data)) {
-          const localOrders = JSON.parse(localStorage.getItem('orders')) || [];
-          const merged = deduplicateOrders([...data, ...localOrders]);
-          setOrders(merged);
-          localStorage.setItem('orders', JSON.stringify(merged));
+          const syncedOrders = deduplicateOrders(data);
+          setOrders(syncedOrders);
+          try {
+            localStorage.setItem('orders', JSON.stringify(syncedOrders));
+          } catch {}
         }
       })
       .catch(() => {
@@ -305,10 +500,11 @@ function Profile() {
       .then(data => {
         setServerOnline(true);
         if (Array.isArray(data)) {
-          const localQuotes = JSON.parse(localStorage.getItem('quotes')) || [];
-          const merged = deduplicateQuotes([...data, ...localQuotes]);
-          setQuotes(merged);
-          localStorage.setItem('quotes', JSON.stringify(merged));
+          const syncedQuotes = deduplicateQuotes(data);
+          setQuotes(syncedQuotes);
+          try {
+            localStorage.setItem('quotes', JSON.stringify(syncedQuotes));
+          } catch {}
         }
       })
       .catch(() => {
@@ -417,7 +613,6 @@ function Profile() {
         fetchOrders();
         fetchQuotes();
       } catch {
-        // ignore
       }
     };
     const handleOrdersUpdated = () => {
@@ -522,6 +717,7 @@ function Profile() {
     }
 
     const newUser = {
+      id: `user-${Date.now()}`,
       fullName: registerData.fullName.trim(),
       phone: cleanPhone,
       email: registerData.email.trim(),
@@ -561,16 +757,31 @@ function Profile() {
     showToast('Đã đăng xuất khỏi tài khoản.', 'success');
   };
 
-  const handleUpdateOrderStatus = async (orderId, newStatus) => {
-    setUpdatingKey(`order-${orderId}`);
-    const updatedOrders = orders.map(order =>
-      String(order.id) === String(orderId) ? { ...order, status: newStatus } : order
-    );
-    setOrders(updatedOrders);
-    try {
-      localStorage.setItem('orders', JSON.stringify(updatedOrders));
-    } catch {}
+  const canTransitionStatusWithAddress = (record, newStatus) => {
+    if (newStatus !== 'Đã xác nhận' && newStatus !== 'Hoàn thành') {
+      return true;
+    }
+    if (!hasValidDeliveryAddress(record)) {
+      showAdminToast(
+        'Không thể xác nhận hoặc hoàn thành khi khách hàng chưa cung cấp địa chỉ giao hàng.',
+        'error'
+      );
+      return false;
+    }
+    return true;
+  };
 
+  const handleUpdateOrderStatus = async (orderId, newStatus) => {
+    const targetOrder = orders.find(order => String(order.id) === String(orderId));
+    if (!canTransitionStatusWithAddress(targetOrder, newStatus)) {
+      return;
+    }
+
+    const prevStatus = targetOrder?.status || 'Đang xử lý';
+    const shouldRestoreStock =
+      prevStatus !== 'Đã hủy' && newStatus === 'Đã hủy' && Boolean(targetOrder);
+
+    setUpdatingKey(`order-${orderId}`);
     try {
       const res = await fetch(`${API_BASE_URL}/orders/${encodeURIComponent(orderId)}`, {
         method: 'PATCH',
@@ -578,33 +789,59 @@ function Profile() {
         body: JSON.stringify({ status: newStatus })
       });
       if (res.status === 404) {
+        const updatedOrders = orders.map(order =>
+          String(order.id) === String(orderId) ? { ...order, status: newStatus } : order
+        );
+        setOrders(updatedOrders);
+        try {
+          localStorage.setItem('orders', JSON.stringify(updatedOrders));
+        } catch {}
+        window.dispatchEvent(new Event('ordersUpdated'));
         showAdminToast(`Đã lưu trạng thái đơn #${orderId} → "${newStatus}" (Chỉ lưu cục bộ)`, 'warning');
         return;
       }
       if (!res.ok) throw new Error('PATCH failed');
       const savedOrder = await res.json().catch(() => null);
-      if (savedOrder && typeof savedOrder === 'object') {
-        setOrders(prev => {
-          const synced = prev.map(o =>
-            String(o.id) === String(orderId) ? { ...o, ...savedOrder } : o
-          );
-          try {
-            localStorage.setItem('orders', JSON.stringify(synced));
-          } catch {}
-          return synced;
-        });
+      if (shouldRestoreStock) {
+        await restoreStockForCancelledOrder(
+          savedOrder && typeof savedOrder === 'object' ? savedOrder : targetOrder
+        );
       }
+
+      const syncedOrders = orders.map(o =>
+        String(o.id) === String(orderId)
+          ? {
+              ...o,
+              ...(savedOrder && typeof savedOrder === 'object' ? savedOrder : { status: newStatus }),
+              status: newStatus
+            }
+          : o
+      );
+      setOrders(syncedOrders);
+      try {
+        localStorage.setItem('orders', JSON.stringify(syncedOrders));
+      } catch {}
+      window.dispatchEvent(new Event('ordersUpdated'));
       setServerOnline(true);
-      showAdminToast(`Đã cập nhật đơn #${orderId} → "${newStatus}" trên db.json`);
+      showAdminToast(
+        shouldRestoreStock
+          ? `Đã hủy đơn #${orderId} trên db.json và hoàn lại tồn kho`
+          : `Đã cập nhật đơn #${orderId} → "${newStatus}" trên db.json`
+      );
     } catch {
       setServerOnline(false);
-      showAdminToast(`Đã lưu tạm đơn #${orderId} → "${newStatus}" (json-server chưa bật)`, 'warning');
+      showAdminToast(`Không kết nối được http://localhost:3000 — Chưa thể cập nhật đơn #${orderId}`, 'error');
     } finally {
       setUpdatingKey(null);
     }
   };
 
   const handleUpdateQuoteStatus = async (quoteId, newStatus) => {
+    const targetQuote = quotes.find(quote => String(quote.id) === String(quoteId));
+    if (!canTransitionStatusWithAddress(targetQuote, newStatus)) {
+      return;
+    }
+
     setUpdatingKey(`quote-${quoteId}`);
     const updatedQuotes = quotes.map(quote =>
       String(quote.id) === String(quoteId) ? { ...quote, status: newStatus } : quote
@@ -647,10 +884,9 @@ function Profile() {
     }
   };
 
-  const handleAdminDeleteRecord = async (resource, recordId) => {
+  const executeAdminDeleteRecord = async (resource, recordId) => {
     const isOrder = resource === 'orders';
     const label = isOrder ? 'đơn hàng' : 'phiếu báo giá';
-    if (!window.confirm(`Bạn có chắc muốn xóa ${label} #${recordId}?`)) return;
 
     setUpdatingKey(`${isOrder ? 'order' : 'quote'}-${recordId}`);
     const setter = isOrder ? setOrders : setQuotes;
@@ -687,6 +923,18 @@ function Profile() {
     }
   };
 
+  const handleAdminDeleteRecord = (resource, recordId) => {
+    const isOrder = resource === 'orders';
+    const label = isOrder ? 'đơn hàng' : 'phiếu báo giá';
+    setConfirmDialog({
+      isOpen: true,
+      title: isOrder ? 'Xác nhận xóa đơn hàng' : 'Xác nhận xóa phiếu báo giá',
+      message: `Bạn có chắc chắn muốn xóa ${label} #${recordId}? Dữ liệu sẽ bị xóa khỏi hệ thống và không thể hoàn tác.`,
+      confirmText: 'Xác nhận xóa',
+      onConfirm: () => executeAdminDeleteRecord(resource, recordId)
+    });
+  };
+
   const handleSaveProfile = (e) => {
     e.preventDefault();
     const cleanPhone = (currentUser.phone || '').trim().replace(/\D/g, '').slice(0, 10);
@@ -709,23 +957,373 @@ function Profile() {
     showToast('Đã cập nhật thông tin hồ sơ thành công!', 'success');
   };
 
+  const executeCancelOrder = async (orderId) => {
+    const targetOrder = orders.find(order => String(order.id) === String(orderId));
+    if (!targetOrder || targetOrder.status === 'Đã hủy') return;
+
+    setUpdatingKey(`order-${orderId}`);
+    try {
+      const res = await fetch(`${API_BASE_URL}/orders/${encodeURIComponent(orderId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Đã hủy' })
+      });
+
+      if (res.status === 404) {
+        const updatedOrders = orders.map(order =>
+          String(order.id) === String(orderId) ? { ...order, status: 'Đã hủy' } : order
+        );
+        setOrders(updatedOrders);
+        try {
+          localStorage.setItem('orders', JSON.stringify(updatedOrders));
+        } catch {}
+        window.dispatchEvent(new Event('ordersUpdated'));
+        showToast(`Đã hủy đơn hàng #${orderId}.`, 'warning');
+        return;
+      }
+
+      if (!res.ok) throw new Error('PATCH failed');
+      const savedOrder = await res.json().catch(() => null);
+
+      await restoreStockForCancelledOrder(
+        savedOrder && typeof savedOrder === 'object' ? savedOrder : targetOrder
+      );
+
+      const updatedOrders = orders.map(order =>
+        String(order.id) === String(orderId)
+          ? {
+              ...order,
+              ...(savedOrder && typeof savedOrder === 'object' ? savedOrder : { status: 'Đã hủy' }),
+              status: 'Đã hủy'
+            }
+          : order
+      );
+      setOrders(updatedOrders);
+      try {
+        localStorage.setItem('orders', JSON.stringify(updatedOrders));
+      } catch {}
+      setServerOnline(true);
+      window.dispatchEvent(new Event('ordersUpdated'));
+      showToast(`Đã hủy đơn hàng #${orderId} và hoàn lại số lượng tồn kho.`, 'warning');
+    } catch {
+      setServerOnline(false);
+      showToast('Không kết nối được http://localhost:3000 — Chưa thể hủy đơn hàng trên máy chủ.', 'error');
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
+
   const handleCancelOrder = (orderId) => {
-    if (!window.confirm('Bạn có chắc chắn muốn hủy đơn đặt may này không?')) return;
-    const updatedOrders = orders.map(order =>
-      order.id === orderId ? { ...order, status: 'Đã hủy' } : order
-    );
-    setOrders(updatedOrders);
-    localStorage.setItem('orders', JSON.stringify(updatedOrders));
-    showToast(`Đã hủy đơn hàng #${orderId}.`, 'warning');
+    const targetOrder = orders.find(order => String(order.id) === String(orderId));
+    if (!targetOrder) return;
+    if (targetOrder.status === 'Đã hủy') {
+      showToast(`Đơn hàng #${orderId} đã ở trạng thái Đã hủy.`, 'info');
+      return;
+    }
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Xác nhận hủy đơn hàng',
+      message: `Đơn #${orderId} sẽ được chuyển sang trạng thái Đã hủy và hoàn lại số lượng tồn kho.`,
+      confirmText: 'Xác nhận hủy',
+      onConfirm: () => executeCancelOrder(orderId)
+    });
+  };
+
+  const executeDeleteOrder = async (orderId) => {
+    const targetOrder = orders.find(order => String(order.id) === String(orderId));
+    if (!targetOrder) return;
+
+    setUpdatingKey(`order-${orderId}`);
+    try {
+      const res = await fetch(`${API_BASE_URL}/orders/${encodeURIComponent(orderId)}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok && res.status !== 404) {
+        throw new Error('DELETE failed');
+      }
+
+      const updatedOrders = orders.filter(order => String(order.id) !== String(orderId));
+      setOrders(updatedOrders);
+      try {
+        localStorage.setItem('orders', JSON.stringify(updatedOrders));
+      } catch {}
+      if (recentOrder && String(recentOrder.id) === String(orderId)) {
+        dismissRecentOrder();
+      }
+      if (res.ok) {
+        setServerOnline(true);
+      }
+      window.dispatchEvent(new Event('ordersUpdated'));
+      showToast(`Đã xóa đơn #${orderId} khỏi lịch sử.`, 'warning');
+    } catch {
+      setServerOnline(false);
+      showToast('Không kết nối được http://localhost:3000 — Chưa thể xóa đơn hàng trên máy chủ.', 'error');
+    } finally {
+      setUpdatingKey(null);
+    }
   };
 
   const handleDeleteOrder = (orderId) => {
-    if (!window.confirm('Xóa đơn hàng này khỏi lịch sử?')) return;
-    const updatedOrders = orders.filter(order => order.id !== orderId);
-    setOrders(updatedOrders);
-    localStorage.setItem('orders', JSON.stringify(updatedOrders));
-    showToast(`Đã xóa đơn #${orderId} khỏi lịch sử.`, 'warning');
+    const targetOrder = orders.find(order => String(order.id) === String(orderId));
+    if (!targetOrder) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Xóa đơn hàng khỏi lịch sử',
+      message: `Đơn #${orderId} sẽ bị xóa vĩnh viễn khỏi danh sách lịch sử đơn hàng của bạn.`,
+      confirmText: 'Xác nhận xóa',
+      onConfirm: () => executeDeleteOrder(orderId)
+    });
   };
+
+  const executeCancelQuote = async (quoteId) => {
+    const targetQuote = quotes.find(q => String(q.id) === String(quoteId));
+    if (!targetQuote || targetQuote.status === 'Đã hủy') return;
+
+    setUpdatingKey(`quote-${quoteId}`);
+    try {
+      const res = await fetch(`${API_BASE_URL}/quotes/${encodeURIComponent(quoteId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'Đã hủy' })
+      });
+
+      if (!res.ok && res.status !== 404) {
+        throw new Error('PATCH failed');
+      }
+      const savedQuote = res.ok ? await res.json().catch(() => null) : null;
+
+      const updatedQuotes = quotes.map(q =>
+        String(q.id) === String(quoteId)
+          ? {
+              ...q,
+              ...(savedQuote && typeof savedQuote === 'object' ? savedQuote : { status: 'Đã hủy' }),
+              status: 'Đã hủy'
+            }
+          : q
+      );
+      setQuotes(updatedQuotes);
+      try {
+        localStorage.setItem('quotes', JSON.stringify(updatedQuotes));
+      } catch {}
+      if (res.ok) {
+        setServerOnline(true);
+      }
+      window.dispatchEvent(new Event('quotesUpdated'));
+      showToast(`Đã hủy phiếu báo giá #${quoteId}.`, 'warning');
+    } catch {
+      setServerOnline(false);
+      showToast('Không kết nối được http://localhost:3000 — Chưa thể hủy phiếu báo giá trên máy chủ.', 'error');
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
+
+  const handleCancelQuote = (quoteId) => {
+    const targetQuote = quotes.find(q => String(q.id) === String(quoteId));
+    if (!targetQuote) return;
+    if (targetQuote.status === 'Đã hủy') {
+      showToast(`Phiếu báo giá #${quoteId} đã ở trạng thái Đã hủy.`, 'info');
+      return;
+    }
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Xác nhận hủy phiếu báo giá',
+      message: `Phiếu báo giá #${quoteId} sẽ được chuyển sang trạng thái Đã hủy.`,
+      confirmText: 'Xác nhận hủy',
+      onConfirm: () => executeCancelQuote(quoteId)
+    });
+  };
+
+  const executeDeleteQuote = async (quoteId) => {
+    const targetQuote = quotes.find(q => String(q.id) === String(quoteId));
+    if (!targetQuote) return;
+
+    setUpdatingKey(`quote-${quoteId}`);
+    try {
+      const res = await fetch(`${API_BASE_URL}/quotes/${encodeURIComponent(quoteId)}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok && res.status !== 404) {
+        throw new Error('DELETE failed');
+      }
+
+      const updatedQuotes = quotes.filter(q => String(q.id) !== String(quoteId));
+      setQuotes(updatedQuotes);
+      try {
+        localStorage.setItem('quotes', JSON.stringify(updatedQuotes));
+      } catch {}
+      if (res.ok) {
+        setServerOnline(true);
+      }
+      window.dispatchEvent(new Event('quotesUpdated'));
+      showToast(`Đã xóa phiếu báo giá #${quoteId} khỏi lịch sử.`, 'warning');
+    } catch {
+      setServerOnline(false);
+      showToast('Không kết nối được http://localhost:3000 — Chưa thể xóa phiếu báo giá trên máy chủ.', 'error');
+    } finally {
+      setUpdatingKey(null);
+    }
+  };
+
+  const handleDeleteQuote = (quoteId) => {
+    const targetQuote = quotes.find(q => String(q.id) === String(quoteId));
+    if (!targetQuote) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Xóa phiếu báo giá khỏi lịch sử',
+      message: `Phiếu báo giá #${quoteId} sẽ bị xóa vĩnh viễn khỏi lịch sử của bạn.`,
+      confirmText: 'Xác nhận xóa',
+      onConfirm: () => executeDeleteQuote(quoteId)
+    });
+  };
+
+  const openAddressEditor = (resource, recordId, currentAddress) => {
+    setAddressEditor({
+      resource,
+      id: recordId,
+      value: String(currentAddress || ''),
+      error: '',
+      isSaving: false
+    });
+  };
+
+  const closeAddressEditor = () => {
+    if (addressEditor.isSaving) return;
+    setAddressEditor(INITIAL_ADDRESS_EDITOR);
+  };
+
+  const handleSaveAddress = async (e) => {
+    e.preventDefault();
+    if (addressEditor.isSaving || !addressEditor.resource || !addressEditor.id) return;
+
+    const trimmedAddress = addressEditor.value.trim();
+    if (!trimmedAddress) {
+      setAddressEditor(prev => ({
+        ...prev,
+        error: 'Vui lòng nhập địa chỉ nhận hàng mới!'
+      }));
+      showToast('Địa chỉ mới không được để trống!', 'warning');
+      return;
+    }
+
+    const { resource, id } = addressEditor;
+    const isOrder = resource === 'orders';
+    const targetRecord = isOrder
+      ? orders.find(o => String(o.id) === String(id))
+      : quotes.find(q => String(q.id) === String(id));
+
+    const payload = isOrder
+      ? {
+          customer: { ...(targetRecord?.customer || {}), address: trimmedAddress },
+          address: trimmedAddress
+        }
+      : { address: trimmedAddress };
+
+    setAddressEditor(prev => ({ ...prev, error: '', isSaving: true }));
+    try {
+      const res = await fetch(`${API_BASE_URL}/${resource}/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok && res.status !== 404) {
+        throw new Error('PATCH failed');
+      }
+      const savedRecord = res.ok ? await res.json().catch(() => null) : null;
+
+      if (isOrder) {
+        const updatedOrders = orders.map(o => {
+          if (String(o.id) !== String(id)) return o;
+          const mergedCustomer = {
+            ...(o.customer || {}),
+            ...(savedRecord?.customer || {}),
+            address: trimmedAddress
+          };
+          return {
+            ...o,
+            ...(savedRecord && typeof savedRecord === 'object' ? savedRecord : {}),
+            address: trimmedAddress,
+            customer: mergedCustomer
+          };
+        });
+        setOrders(updatedOrders);
+        try {
+          localStorage.setItem('orders', JSON.stringify(updatedOrders));
+        } catch {}
+        window.dispatchEvent(new Event('ordersUpdated'));
+      } else {
+        const updatedQuotes = quotes.map(q =>
+          String(q.id) === String(id)
+            ? {
+                ...q,
+                ...(savedRecord && typeof savedRecord === 'object' ? savedRecord : {}),
+                address: trimmedAddress
+              }
+            : q
+        );
+        setQuotes(updatedQuotes);
+        try {
+          localStorage.setItem('quotes', JSON.stringify(updatedQuotes));
+        } catch {}
+        window.dispatchEvent(new Event('quotesUpdated'));
+      }
+
+      if (res.ok) {
+        setServerOnline(true);
+      }
+      setAddressEditor(INITIAL_ADDRESS_EDITOR);
+      showToast('Đã cập nhật địa chỉ thành công', 'success');
+    } catch {
+      setServerOnline(false);
+      setAddressEditor(prev => ({ ...prev, isSaving: false }));
+      showToast('Không kết nối được http://localhost:3000 — Chưa thể cập nhật địa chỉ.', 'error');
+    }
+  };
+
+  const renderInlineAddressEditor = () => (
+    <form className="inline-address-editor" onSubmit={handleSaveAddress} noValidate>
+      <div className="inline-address-row">
+        <input
+          type="text"
+          className="inline-address-input"
+          placeholder="Nhập địa chỉ nhận hàng / giao áo mới..."
+          value={addressEditor.value}
+          disabled={addressEditor.isSaving}
+          autoFocus
+          onChange={(e) =>
+            setAddressEditor(prev => ({ ...prev, value: e.target.value, error: '' }))
+          }
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              closeAddressEditor();
+            }
+          }}
+        />
+        <div className="inline-address-btns">
+          <button
+            type="submit"
+            className="inline-addr-save-btn"
+            disabled={addressEditor.isSaving}
+          >
+            {addressEditor.isSaving ? 'Đang lưu...' : 'Lưu'}
+          </button>
+          <button
+            type="button"
+            className="inline-addr-cancel-btn"
+            onClick={closeAddressEditor}
+            disabled={addressEditor.isSaving}
+          >
+            Hủy
+          </button>
+        </div>
+      </div>
+      {addressEditor.error && (
+        <span className="inline-address-error">{addressEditor.error}</span>
+      )}
+    </form>
+  );
 
   if (!currentUser) {
     return (
@@ -901,7 +1499,6 @@ function Profile() {
     );
   }
 
-  // CHẾ ĐỘ QUẢN TRỊ VIÊN (ADMIN MODE)
   if (currentUser.role === 'admin') {
     const sortedOrders = deduplicateOrders(orders).sort(
       (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
@@ -948,8 +1545,8 @@ function Profile() {
       return itemStatus === adminStatusFilter;
     });
 
-    const pendingOrdersCount = sortedOrders.filter(
-      o => (o.status || 'Đang xử lý') === 'Đang xử lý'
+    const pendingOrdersCount = sortedOrders.filter(o =>
+      ['Chờ xác nhận thanh toán', 'Đang xử lý'].includes(o.status || 'Đang xử lý')
     ).length;
     const pendingQuotesCount = sortedQuotes.filter(
       q => (q.status || 'Đang xử lý') === 'Đang xử lý'
@@ -1113,19 +1710,23 @@ function Profile() {
               >
                 Tất cả ({searchedAdminList.length})
               </button>
-              {STATUS_OPTIONS.map(status => {
-                const count = searchedAdminList.filter(i => (i.status || 'Đang xử lý') === status).length;
-                return (
-                  <button
-                    key={status}
-                    type="button"
-                    className={`order-tab-btn ${adminStatusFilter === status ? 'active' : ''}`}
-                    onClick={() => setAdminStatusFilter(status)}
-                  >
-                    {status} ({count})
-                  </button>
-                );
-              })}
+              {(adminSectionTab === 'ORDERS' ? ORDER_STATUS_OPTIONS : QUOTE_STATUS_OPTIONS).map(
+                status => {
+                  const count = searchedAdminList.filter(
+                    i => (i.status || 'Đang xử lý') === status
+                  ).length;
+                  return (
+                    <button
+                      key={status}
+                      type="button"
+                      className={`order-tab-btn ${adminStatusFilter === status ? 'active' : ''}`}
+                      onClick={() => setAdminStatusFilter(status)}
+                    >
+                      {status} ({count})
+                    </button>
+                  );
+                }
+              )}
             </div>
           </div>
 
@@ -1197,7 +1798,12 @@ function Profile() {
                         </span>
                       </div>
                       <span className={`order-status-badge ${getStatusClass(orderStatus)}`}>
-                        <FiCheckCircle size={13} /> {orderStatus}
+                        {orderStatus === 'Chờ xác nhận thanh toán' ? (
+                          <FiClock size={13} />
+                        ) : (
+                          <FiCheckCircle size={13} />
+                        )}{' '}
+                        {orderStatus}
                       </span>
                     </div>
 
@@ -1218,10 +1824,10 @@ function Profile() {
                             {[order.userPhone, order.userEmail].filter(Boolean).join(' • ')}
                           </p>
                         )}
-                        {customer.address && (
+                        {(customer.address || order.address) && (
                           <p className="admin-info-line">
                             <FiMapPin size={14} />
-                            <span>{customer.address}</span>
+                            <span>{customer.address || order.address}</span>
                           </p>
                         )}
                         {customer.paymentMethod && (
@@ -1270,21 +1876,24 @@ function Profile() {
                           disabled={isUpdating}
                           onChange={(e) => handleUpdateOrderStatus(order.id, e.target.value)}
                         >
-                          {STATUS_OPTIONS.map(opt => (
+                          {ORDER_STATUS_OPTIONS.map(opt => (
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
                       </div>
 
                       <div className="admin-quick-btns">
-                        {orderStatus === 'Đang xử lý' && (
+                        {(orderStatus === 'Chờ xác nhận thanh toán' ||
+                          orderStatus === 'Đang xử lý') && (
                           <button
                             type="button"
                             className="admin-step-btn confirm"
                             disabled={isUpdating}
                             onClick={() => handleUpdateOrderStatus(order.id, 'Đã xác nhận')}
                           >
-                            Xác nhận đơn
+                            {orderStatus === 'Chờ xác nhận thanh toán'
+                              ? 'Xác nhận đã thanh toán'
+                              : 'Xác nhận đơn'}
                           </button>
                         )}
                         {orderStatus !== 'Hoàn thành' && orderStatus !== 'Đã hủy' && (
@@ -1344,6 +1953,10 @@ function Profile() {
                           <FiPhone size={14} />
                           <span>{quote.phone || 'Chưa có SĐT'}</span>
                         </p>
+                        <p className="admin-info-line">
+                          <FiMapPin size={14} />
+                          <span>Địa chỉ: {quote.address || 'Chưa cung cấp'}</span>
+                        </p>
                       </div>
 
                       <div className="admin-detail-col">
@@ -1377,7 +1990,7 @@ function Profile() {
                           disabled={isUpdating}
                           onChange={(e) => handleUpdateQuoteStatus(quote.id, e.target.value)}
                         >
-                          {STATUS_OPTIONS.map(opt => (
+                          {QUOTE_STATUS_OPTIONS.map(opt => (
                             <option key={opt} value={opt}>{opt}</option>
                           ))}
                         </select>
@@ -1422,18 +2035,28 @@ function Profile() {
             </div>
           )}
         </div>
+        {renderConfirmModal()}
       </div>
     );
   }
 
   const userOrders = orders.filter((order) => doesOrderBelongToUser(order, currentUser));
   const sortedUserOrders = deduplicateOrders(userOrders).sort(
-    (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+    (a, b) => (getOrderTimestampMs(b) || 0) - (getOrderTimestampMs(a) || 0)
   );
 
   const filteredOrders = sortedUserOrders.filter((order) => {
     if (activeTab === 'ALL') return true;
     return (order.status || 'Đang xử lý') === activeTab;
+  });
+
+  const userQuotes = quotes.filter((quote) => doesOrderBelongToUser(quote, currentUser));
+  const sortedUserQuotes = deduplicateQuotes(userQuotes).sort(
+    (a, b) => (getOrderTimestampMs(b) || 0) - (getOrderTimestampMs(a) || 0)
+  );
+  const filteredUserQuotes = sortedUserQuotes.filter((quote) => {
+    if (customerQuoteTab === 'ALL') return true;
+    return (quote.status || 'Đang xử lý') === customerQuoteTab;
   });
 
   const totalSpent = sortedUserOrders
@@ -1471,7 +2094,10 @@ function Profile() {
             <button
               type="button"
               className="btn-retry-profile"
-              onClick={() => fetchOrders(true)}
+              onClick={() => {
+                fetchOrders(true);
+                fetchQuotes(false);
+              }}
               disabled={isLoadingOrders}
             >
               <FiRefreshCw size={14} className={isLoadingOrders ? 'spin' : ''} />
@@ -1587,151 +2213,398 @@ function Profile() {
           </div>
 
           <div className="profile-orders-section">
-            <div className="orders-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <h2 className="orders-title">LỊCH SỬ ĐƠN ĐẶT MAY</h2>
-                <button
-                  type="button"
-                  onClick={() => fetchOrders(true)}
-                  title="Cập nhật đơn hàng mới từ máy chủ"
-                  className="orders-refresh-btn"
-                  style={{
-                    background: '#ffffff',
-                    border: '1px solid var(--border-light, #DFD9CE)',
-                    borderRadius: '8px',
-                    padding: '6px 12px',
-                    cursor: 'pointer',
-                    fontSize: '12px',
-                    fontWeight: '600',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    color: 'var(--brand-primary, #590907)'
-                  }}
-                >
-                  <FiRefreshCw size={12} className={isLoadingOrders ? 'spin' : ''} />
-                  {isLoadingOrders ? 'Đang đồng bộ...' : 'Đồng bộ máy chủ'}
-                </button>
-              </div>
-              <div className="orders-tabs">
-                {['ALL', ...STATUS_OPTIONS].map(tab => (
-                  <button
-                    key={tab}
-                    className={`order-tab-btn ${activeTab === tab ? 'active' : ''}`}
-                    onClick={() => setActiveTab(tab)}
-                  >
-                    {tab === 'ALL' ? `Tất cả (${sortedUserOrders.length})` : tab}
-                  </button>
-                ))}
-              </div>
+            <div className="customer-section-switcher" role="tablist" aria-label="Danh mục theo dõi">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={customerSectionTab === 'ORDERS'}
+                className={`customer-section-tab ${customerSectionTab === 'ORDERS' ? 'active' : ''}`}
+                onClick={() => setCustomerSectionTab('ORDERS')}
+              >
+                <FiShoppingBag size={16} />
+                <span>Đơn đặt may</span>
+                <span className="customer-tab-count">{sortedUserOrders.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={customerSectionTab === 'QUOTES'}
+                className={`customer-section-tab ${customerSectionTab === 'QUOTES' ? 'active' : ''}`}
+                onClick={() => {
+                  setCustomerSectionTab('QUOTES');
+                  fetchQuotes(false);
+                }}
+              >
+                <FiFileText size={16} />
+                <span>Phiếu báo giá của tôi</span>
+                <span className="customer-tab-count">{sortedUserQuotes.length}</span>
+              </button>
             </div>
 
-            {filteredOrders.length === 0 ? (
-              <div className="orders-empty">
-                <div className="orders-empty-icon">
-                  <FiShoppingBag size={42} color="#590907" />
-                </div>
-                <h3>
-                  {isLoadingOrders && sortedUserOrders.length === 0
-                    ? 'Đang tải danh sách đơn hàng...'
-                    : sortedUserOrders.length === 0
-                      ? 'Bạn chưa có đơn đặt may nào'
-                      : `Chưa có đơn hàng nào trong mục "${activeTab}"!`}
-                </h3>
-                <p>
-                  {sortedUserOrders.length === 0
-                    ? 'Hãy chọn mẫu đồng phục ưng ý và tiến hành đặt hàng tại giỏ hàng nhé.'
-                    : 'Hãy chuyển sang tab Tất cả hoặc thử tải lại dữ liệu từ máy chủ.'}
-                </p>
-                <div className="orders-empty-actions">
-                  {sortedUserOrders.length > 0 && activeTab !== 'ALL' && (
+            {customerSectionTab === 'ORDERS' ? (
+              <>
+                <div className="orders-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <h2 className="orders-title">LỊCH SỬ ĐƠN ĐẶT MAY</h2>
                     <button
                       type="button"
-                      className="btn-retry-profile outline"
-                      onClick={() => setActiveTab('ALL')}
+                      onClick={() => fetchOrders(true)}
+                      title="Cập nhật đơn hàng mới từ máy chủ"
+                      className="orders-refresh-btn"
                     >
-                      <span>Xem tất cả đơn</span>
+                      <FiRefreshCw size={12} className={isLoadingOrders ? 'spin' : ''} />
+                      {isLoadingOrders ? 'Đang đồng bộ...' : 'Đồng bộ máy chủ'}
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-retry-profile"
-                    onClick={() => fetchOrders(true)}
-                    disabled={isLoadingOrders}
-                  >
-                    <FiRefreshCw size={14} className={isLoadingOrders ? 'spin' : ''} />
-                    <span>{isLoadingOrders ? 'Đang tải lại...' : 'Thử tải lại'}</span>
-                  </button>
-                  <Link to="/san-pham" className="go-shop-btn">QUAY LẠI CHỌN MẪU</Link>
+                  </div>
+                  <div className="orders-tabs">
+                    {['ALL', ...ORDER_STATUS_OPTIONS].map(tab => (
+                      <button
+                        key={tab}
+                        className={`order-tab-btn ${activeTab === tab ? 'active' : ''}`}
+                        onClick={() => setActiveTab(tab)}
+                      >
+                        {tab === 'ALL' ? `Tất cả (${sortedUserOrders.length})` : tab}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <div className="orders-list">
-                {filteredOrders.map(order => {
-                  const orderStatus = order.status || 'Đang xử lý';
-                  const customer = order.customer || {};
-                  const items = Array.isArray(order.items) ? order.items : [];
-                  return (
-                    <div key={order.id} className="order-card">
-                      <div className="order-card-header">
-                        <div className="order-meta">
-                          <span className="order-code">Mã đơn: #{order.id}</span>
-                          <span className="order-date"><FiClock size={13} /> {formatRecordDate(order)}</span>
-                        </div>
-                        <span className={`order-status-badge ${getStatusClass(orderStatus)}`}>
-                          <FiCheckCircle size={13} /> {orderStatus}
-                        </span>
-                      </div>
 
-                      <div className="order-items-box">
-                        {items.map((item, idx) => (
-                          <div key={idx} className="order-product-row">
-                            <img src={item.image} alt={item.name} className="order-product-img" />
-                            <div className="order-product-info">
-                              <h4>{item.name}</h4>
-                              <p>Phân loại: <strong>{item.category}</strong> | Size/Quy cách: <strong>{item.size || 'Tiêu chuẩn'}</strong></p>
-                              <span>Số lượng: <strong>x{item.quantity}</strong></span>
-                            </div>
-                            <div className="order-product-price">
-                              {((Number(item.price) || 0) * (Number(item.quantity) || 0)).toLocaleString('vi-VN')} đ
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="order-card-footer">
-                        <div className="order-delivery-info">
-                          <p><strong>Người nhận:</strong> {customer.fullName || 'Khách hàng'} ({customer.phone || 'Chưa có SĐT'})</p>
-                          <p><strong>Giao đến:</strong> {customer.address || 'Nhận tại xưởng'}</p>
-                          <p><strong>Thanh toán:</strong> {customer.paymentMethod || 'COD'}</p>
-                          {customer.note && <p><strong>Ghi chú in/thêu:</strong> {customer.note}</p>}
-                        </div>
-
-                        <div className="order-total-actions">
-                          <div className="order-total-line">
-                            <span>Tổng thanh toán:</span>
-                            <strong className="order-final-price">{(Number(order.totalAmount) || 0).toLocaleString('vi-VN')} đ</strong>
-                          </div>
-                          <div className="order-btn-row">
-                            {orderStatus === 'Đang xử lý' && (
-                              <button className="cancel-order-btn" onClick={() => handleCancelOrder(order.id)}>
-                                Hủy đơn hàng
-                              </button>
-                            )}
-                            <button className="delete-order-btn" onClick={() => handleDeleteOrder(order.id)} title="Xóa lịch sử đơn">
-                              <FiTrash2 size={16} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
+                {filteredOrders.length === 0 ? (
+                  <div className="orders-empty">
+                    <div className="orders-empty-icon">
+                      <FiShoppingBag size={42} color="#590907" />
                     </div>
-                  );
-                })}
-              </div>
+                    <h3>
+                      {isLoadingOrders && sortedUserOrders.length === 0
+                        ? 'Đang tải danh sách đơn hàng...'
+                        : sortedUserOrders.length === 0
+                          ? 'Bạn chưa có đơn đặt may nào'
+                          : `Chưa có đơn hàng nào trong mục "${activeTab}"!`}
+                    </h3>
+                    <p>
+                      {sortedUserOrders.length === 0
+                        ? 'Hãy chọn mẫu đồng phục ưng ý và tiến hành đặt hàng tại giỏ hàng nhé.'
+                        : 'Hãy chuyển sang tab Tất cả hoặc thử tải lại dữ liệu từ máy chủ.'}
+                    </p>
+                    <div className="orders-empty-actions">
+                      {sortedUserOrders.length > 0 && activeTab !== 'ALL' && (
+                        <button
+                          type="button"
+                          className="btn-retry-profile outline"
+                          onClick={() => setActiveTab('ALL')}
+                        >
+                          <span>Xem tất cả đơn</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-retry-profile"
+                        onClick={() => fetchOrders(true)}
+                        disabled={isLoadingOrders}
+                      >
+                        <FiRefreshCw size={14} className={isLoadingOrders ? 'spin' : ''} />
+                        <span>{isLoadingOrders ? 'Đang tải lại...' : 'Thử tải lại'}</span>
+                      </button>
+                      <Link to="/san-pham" className="go-shop-btn">QUAY LẠI CHỌN MẪU</Link>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="orders-list">
+                    {filteredOrders.map(order => {
+                      const orderStatus = order.status || 'Đang xử lý';
+                      const customer = order.customer || {};
+                      const items = Array.isArray(order.items) ? order.items : [];
+                      const displayAddress = customer.address || order.address || '';
+                      const canEditAddress =
+                        orderStatus === 'Chờ xác nhận thanh toán' ||
+                        orderStatus === 'Đang xử lý';
+                      const isEditingThisOrder =
+                        addressEditor.resource === 'orders' &&
+                        String(addressEditor.id) === String(order.id);
+                      return (
+                        <div key={order.id} className="order-card">
+                          <div className="order-card-header">
+                            <div className="order-meta">
+                              <span className="order-code">Mã đơn: #{order.id}</span>
+                              <span className="order-date"><FiClock size={13} /> {formatRecordDate(order)}</span>
+                            </div>
+                            <span className={`order-status-badge ${getStatusClass(orderStatus)}`}>
+                              {orderStatus === 'Chờ xác nhận thanh toán' ? (
+                                <FiClock size={13} />
+                              ) : (
+                                <FiCheckCircle size={13} />
+                              )}{' '}
+                              {orderStatus}
+                            </span>
+                          </div>
+
+                          <div className="order-items-box">
+                            {items.map((item, idx) => (
+                              <div key={idx} className="order-product-row">
+                                <img src={item.image} alt={item.name} className="order-product-img" />
+                                <div className="order-product-info">
+                                  <h4>{item.name}</h4>
+                                  <p>Phân loại: <strong>{item.category}</strong> | Size/Quy cách: <strong>{item.size || 'Tiêu chuẩn'}</strong></p>
+                                  <span>Số lượng: <strong>x{item.quantity}</strong></span>
+                                </div>
+                                <div className="order-product-price">
+                                  {((Number(item.price) || 0) * (Number(item.quantity) || 0)).toLocaleString('vi-VN')} đ
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="order-card-footer">
+                            <div className="order-delivery-info">
+                              <p><strong>Người nhận:</strong> {customer.fullName || 'Khách hàng'} ({customer.phone || 'Chưa có SĐT'})</p>
+                              <div className="order-address-line">
+                                <span>
+                                  <strong>Giao đến:</strong> {displayAddress || 'Nhận tại xưởng'}
+                                </span>
+                                {canEditAddress && !isEditingThisOrder && (
+                                  <button
+                                    type="button"
+                                    className="inline-edit-addr-trigger"
+                                    onClick={() => openAddressEditor('orders', order.id, displayAddress)}
+                                    disabled={updatingKey === `order-${order.id}`}
+                                  >
+                                    <FiEdit3 size={12} /> Đổi địa chỉ
+                                  </button>
+                                )}
+                              </div>
+                              {isEditingThisOrder && renderInlineAddressEditor()}
+                              <p><strong>Thanh toán:</strong> {customer.paymentMethod || 'COD'}</p>
+                              {customer.note && <p><strong>Ghi chú in/thêu:</strong> {customer.note}</p>}
+                            </div>
+
+                            <div className="order-total-actions">
+                              <div className="order-total-line">
+                                <span>Tổng thanh toán:</span>
+                                <strong className="order-final-price">{(Number(order.totalAmount) || 0).toLocaleString('vi-VN')} đ</strong>
+                              </div>
+                              <div className="order-btn-row">
+                                {(orderStatus === 'Chờ xác nhận thanh toán' ||
+                                  orderStatus === 'Đang xử lý') && (
+                                  <button
+                                    className="cancel-order-btn"
+                                    onClick={() => handleCancelOrder(order.id)}
+                                    disabled={updatingKey === `order-${order.id}`}
+                                  >
+                                    {updatingKey === `order-${order.id}` ? 'Đang xử lý...' : 'Hủy đơn hàng'}
+                                  </button>
+                                )}
+                                <button
+                                  className="delete-order-btn"
+                                  onClick={() => handleDeleteOrder(order.id)}
+                                  disabled={updatingKey === `order-${order.id}`}
+                                  title="Xóa lịch sử đơn"
+                                >
+                                  <FiTrash2 size={16} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="orders-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <h2 className="orders-title">PHIẾU BÁO GIÁ ĐẶT MAY CỦA TÔI</h2>
+                    <button
+                      type="button"
+                      onClick={() => fetchQuotes(true)}
+                      title="Cập nhật trạng thái báo giá mới từ máy chủ"
+                      className="orders-refresh-btn"
+                    >
+                      <FiRefreshCw size={12} className={isLoadingQuotes ? 'spin' : ''} />
+                      {isLoadingQuotes ? 'Đang đồng bộ...' : 'Đồng bộ máy chủ'}
+                    </button>
+                  </div>
+                  <div className="orders-tabs">
+                    {['ALL', ...QUOTE_STATUS_OPTIONS].map(tab => (
+                      <button
+                        key={tab}
+                        className={`order-tab-btn ${customerQuoteTab === tab ? 'active' : ''}`}
+                        onClick={() => setCustomerQuoteTab(tab)}
+                      >
+                        {tab === 'ALL' ? `Tất cả (${sortedUserQuotes.length})` : tab}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredUserQuotes.length === 0 ? (
+                  <div className="orders-empty">
+                    <div className="orders-empty-icon">
+                      <FiFileText size={42} color="#590907" />
+                    </div>
+                    <h3>
+                      {isLoadingQuotes && sortedUserQuotes.length === 0
+                        ? 'Đang tải danh sách phiếu báo giá...'
+                        : sortedUserQuotes.length === 0
+                          ? 'Bạn chưa gửi phiếu báo giá nào'
+                          : `Chưa có phiếu báo giá nào trong mục "${customerQuoteTab}"!`}
+                    </h3>
+                    <p>
+                      {sortedUserQuotes.length === 0
+                        ? 'Gửi yêu cầu thiết kế mẫu 3D & nhận báo giá nhanh theo số lượng ngay hôm nay.'
+                        : 'Hãy chuyển sang tab Tất cả hoặc thử đồng bộ lại từ máy chủ.'}
+                    </p>
+                    <div className="orders-empty-actions">
+                      {sortedUserQuotes.length > 0 && customerQuoteTab !== 'ALL' && (
+                        <button
+                          type="button"
+                          className="btn-retry-profile outline"
+                          onClick={() => setCustomerQuoteTab('ALL')}
+                        >
+                          <span>Xem tất cả phiếu</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-retry-profile"
+                        onClick={() => fetchQuotes(true)}
+                        disabled={isLoadingQuotes}
+                      >
+                        <FiRefreshCw size={14} className={isLoadingQuotes ? 'spin' : ''} />
+                        <span>{isLoadingQuotes ? 'Đang tải lại...' : 'Thử tải lại'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="go-shop-btn"
+                        onClick={() => window.dispatchEvent(new CustomEvent('openQuoteModal'))}
+                      >
+                        GỬI YÊU CẦU BÁO GIÁ
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="orders-list">
+                    {filteredUserQuotes.map(quote => {
+                      const quoteStatus = quote.status || 'Đang xử lý';
+                      const isPendingQuote =
+                        quoteStatus === 'Đang xử lý' || quoteStatus === 'Chờ tư vấn';
+                      const canModifyQuote = quoteStatus === 'Đang xử lý';
+                      const isEditingThisQuote =
+                        addressEditor.resource === 'quotes' &&
+                        String(addressEditor.id) === String(quote.id);
+                      return (
+                        <div key={quote.id} className="order-card">
+                          <div className="order-card-header">
+                            <div className="order-meta">
+                              <span className="order-code">Mã phiếu: #{quote.id}</span>
+                              <span className="order-date">
+                                <FiClock size={13} /> {formatRecordDate(quote)}
+                              </span>
+                            </div>
+                            <span className={`order-status-badge ${getStatusClass(quoteStatus)}`}>
+                              {isPendingQuote ? <FiClock size={13} /> : <FiCheckCircle size={13} />}{' '}
+                              {quoteStatus}
+                            </span>
+                          </div>
+
+                          <div className="customer-quote-body">
+                            <div className="admin-quote-chips">
+                              <span className="quote-meta-chip">
+                                <FiTag size={13} /> Loại đồng phục:{' '}
+                                <strong>{quote.category || 'Đồng phục'}</strong>
+                              </span>
+                              <span className="quote-meta-chip">
+                                <FiPackage size={13} /> Số lượng dự kiến:{' '}
+                                <strong>{quote.quantity || 1} áo</strong>
+                              </span>
+                              <span className="quote-meta-chip highlight">
+                                {quote.discountPercent > 0
+                                  ? `Ưu đãi dự kiến: -${quote.discountPercent}%`
+                                  : 'Giá gốc xưởng trực tiếp'}
+                              </span>
+                            </div>
+
+                            <div className="customer-quote-note">
+                              <strong>Ghi chú yêu cầu:</strong>{' '}
+                              {quote.notes || 'Không có ghi chú thêm'}
+                            </div>
+                          </div>
+
+                          <div className="order-card-footer">
+                            <div className="order-delivery-info">
+                              <p>
+                                <strong>Người yêu cầu:</strong>{' '}
+                                {quote.fullName || currentUser.fullName} (
+                                {quote.phone || currentUser.phone || 'Chưa có SĐT'})
+                              </p>
+                              <div className="order-address-line">
+                                <span>
+                                  <strong>Địa chỉ:</strong> {quote.address || 'Chưa cung cấp'}
+                                </span>
+                                {canModifyQuote && !isEditingThisQuote && (
+                                  <button
+                                    type="button"
+                                    className="inline-edit-addr-trigger"
+                                    onClick={() => openAddressEditor('quotes', quote.id, quote.address || '')}
+                                    disabled={updatingKey === `quote-${quote.id}`}
+                                  >
+                                    <FiEdit3 size={12} /> Đổi địa chỉ
+                                  </button>
+                                )}
+                              </div>
+                              {isEditingThisQuote && renderInlineAddressEditor()}
+                              {quote.userEmail && (
+                                <p>
+                                  <strong>Email tài khoản:</strong> {quote.userEmail}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="customer-quote-actions">
+                              <div className="customer-quote-status-hint">
+                                {quoteStatus === 'Hoàn thành'
+                                  ? 'Xưởng đã hoàn tất tư vấn & gửi báo giá.'
+                                  : quoteStatus === 'Đã xác nhận' || quoteStatus === 'Đã báo giá'
+                                    ? 'Chuyên viên đã tiếp nhận và phản hồi qua Zalo/SĐT.'
+                                    : quoteStatus === 'Đã hủy'
+                                      ? 'Phiếu báo giá đã được hủy.'
+                                      : 'Đang chờ chuyên viên THIEN OUTFITS liên hệ tư vấn.'}
+                              </div>
+                              <div className="order-btn-row">
+                                {canModifyQuote && (
+                                  <button
+                                    type="button"
+                                    className="cancel-order-btn"
+                                    onClick={() => handleCancelQuote(quote.id)}
+                                    disabled={updatingKey === `quote-${quote.id}`}
+                                  >
+                                    {updatingKey === `quote-${quote.id}` ? 'Đang xử lý...' : 'Hủy phiếu'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="delete-order-btn"
+                                  onClick={() => handleDeleteQuote(quote.id)}
+                                  disabled={updatingKey === `quote-${quote.id}`}
+                                  title="Xóa phiếu báo giá khỏi lịch sử"
+                                >
+                                  <FiTrash2 size={16} />
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>
       </div>
+      {renderConfirmModal()}
     </div>
   );
 }

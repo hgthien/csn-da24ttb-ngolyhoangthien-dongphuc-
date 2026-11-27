@@ -1,8 +1,10 @@
+import { defaultProducts } from '../data/productsData.js';
+
 export const FLASH_SALE_ITEMS = [
-  { id: '1', discountPercent: 15, bookedSlots: 38, totalSlots: 50 },
-  { id: '2', discountPercent: 20, bookedSlots: 42, totalSlots: 50 },
-  { id: '5', discountPercent: 10, bookedSlots: 29, totalSlots: 40 },
-  { id: '10', discountPercent: 15, bookedSlots: 31, totalSlots: 40 }
+  { id: '1', discountPercent: 15, totalSlots: 80 },
+  { id: '2', discountPercent: 20, totalSlots: 80 },
+  { id: '5', discountPercent: 10, totalSlots: 90 },
+  { id: '10', discountPercent: 15, totalSlots: 100 }
 ];
 
 export const FEATURED_PRODUCT_SPECS = [
@@ -18,12 +20,51 @@ export const FEATURED_PRODUCT_SPECS = [
 
 const FLASH_SALE_BY_ID = new Map(FLASH_SALE_ITEMS.map((item) => [String(item.id), item]));
 
-/** Canonical base price from product record in products (db.json). */
 export function getBaseProductPrice(product) {
   return Math.max(0, Math.round(Number(product?.price) || 0));
 }
 
-/** Consistent nearest-thousand VND Flash Sale price calculation. */
+export function getProductStock(product, catalogList = defaultProducts) {
+  if (
+    product &&
+    product.stock !== undefined &&
+    product.stock !== null &&
+    product.stock !== '' &&
+    !Number.isNaN(Number(product.stock))
+  ) {
+    return Math.max(0, Math.floor(Number(product.stock)));
+  }
+
+  const list = Array.isArray(catalogList) && catalogList.length > 0 ? catalogList : defaultProducts;
+  const matched = list.find((item) => String(item.id) === String(product?.id));
+  if (
+    matched &&
+    matched.stock !== undefined &&
+    matched.stock !== null &&
+    !Number.isNaN(Number(matched.stock))
+  ) {
+    return Math.max(0, Math.floor(Number(matched.stock)));
+  }
+
+  return 0;
+}
+
+export function applyStockUpdatesToProducts(productList, updatedStocks) {
+  if (!Array.isArray(productList) || !updatedStocks || typeof updatedStocks !== 'object') {
+    return Array.isArray(productList) ? productList : [];
+  }
+  return productList.map((item) => {
+    const key = String(item?.id || '');
+    if (key && Object.prototype.hasOwnProperty.call(updatedStocks, key)) {
+      return {
+        ...item,
+        stock: Math.max(0, Math.floor(Number(updatedStocks[key]) || 0))
+      };
+    }
+    return item;
+  });
+}
+
 export function calculateFlashSalePrice(basePrice, discountPercent) {
   const numericBase = Math.max(0, Math.round(Number(basePrice) || 0));
   const numericDiscount = Math.max(0, Math.min(99, Number(discountPercent) || 0));
@@ -31,10 +72,6 @@ export function calculateFlashSalePrice(basePrice, discountPercent) {
   return Math.round((numericBase * (100 - numericDiscount)) / 100 / 1000) * 1000;
 }
 
-/**
- * Resolve canonical pricing for any product directly from product.price (db.json)
- * and the shared FLASH_SALE_ITEMS list.
- */
 export function getProductPricing(product) {
   const originalPrice = getBaseProductPrice(product);
   if (!product || originalPrice <= 0) {
@@ -68,8 +105,7 @@ export function getProductPricing(product) {
   };
 }
 
-/** Build a Flash Sale display item bound directly to canonical product.price. */
-export function buildFlashSaleItem(product, configOverride) {
+export function buildFlashSaleItem(product, configOverride, catalogList = defaultProducts) {
   const config = configOverride || FLASH_SALE_BY_ID.get(String(product?.id));
   const originalPrice = getBaseProductPrice(product);
   const pricing = getProductPricing(product);
@@ -79,27 +115,28 @@ export function buildFlashSaleItem(product, configOverride) {
   const salePrice = configOverride
     ? calculateFlashSalePrice(originalPrice, discountPercent)
     : pricing.finalPrice;
-  const bookedSlots = Math.max(0, Number(config?.bookedSlots) || 0);
-  const totalSlots = Math.max(1, Number(config?.totalSlots) || 1);
+  const stock = getProductStock(product, catalogList);
+  const configuredSlots = Math.max(1, Number(config?.totalSlots) || 1);
+  const totalSlots = Math.max(configuredSlots, stock);
+  const claimedSlots = Math.max(0, totalSlots - stock);
+  const progressPercent = Math.min(100, Math.max(0, (claimedSlots / totalSlots) * 100));
 
   return {
     ...product,
+    stock,
     price: originalPrice,
     originalPrice,
     salePrice,
     finalPrice: salePrice,
     discountPercent,
     isFlashSale: salePrice < originalPrice && discountPercent > 0,
-    bookedSlots,
+    claimedSlots,
+    bookedSlots: claimedSlots,
     totalSlots,
-    progressPercent: Math.min(100, Math.round((bookedSlots / totalSlots) * 100))
+    progressPercent: Number(progressPercent.toFixed(2))
   };
 }
 
-/**
- * Prepare consistent ProductDetailModal payload from any page/card so Modal
- * and Cart receive the exact same finalPrice and Flash Sale context.
- */
 export function buildModalProductWithPricing(product) {
   const pricing = getProductPricing(product);
 
@@ -127,7 +164,6 @@ export function buildModalProductWithPricing(product) {
   return cleanProduct;
 }
 
-/** Sync cart item prices cleanly with canonical db.json product.price & shared Flash Sale config. */
 export function reconcileCartItemsWithCatalog(cartList, catalogProducts) {
   if (!Array.isArray(cartList) || !Array.isArray(catalogProducts) || catalogProducts.length === 0) {
     return Array.isArray(cartList) ? cartList : [];
@@ -146,10 +182,12 @@ export function reconcileCartItemsWithCatalog(cartList, catalogProducts) {
     }
 
     const pricing = getProductPricing(canonicalProduct);
+    const liveStock = getProductStock(canonicalProduct, catalogProducts);
 
     if (pricing.isFlashSale) {
       return {
         ...item,
+        stock: liveStock,
         price: pricing.finalPrice,
         salePrice: pricing.finalPrice,
         originalPrice: pricing.originalPrice,
@@ -160,6 +198,7 @@ export function reconcileCartItemsWithCatalog(cartList, catalogProducts) {
 
     const regularItem = {
       ...item,
+      stock: liveStock,
       price: pricing.originalPrice
     };
     delete regularItem.isFlashSale;
@@ -170,10 +209,6 @@ export function reconcileCartItemsWithCatalog(cartList, catalogProducts) {
   });
 }
 
-/**
- * Synchronize unit price and Flash Sale context across all cart items sharing
- * the same product.id so rows of different sizes never show divergent prices.
- */
 export function syncCartPricingByProductId(cartList) {
   if (!Array.isArray(cartList) || cartList.length === 0) {
     return [];

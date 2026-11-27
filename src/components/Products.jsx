@@ -4,7 +4,12 @@ import { FiRefreshCw, FiAlertTriangle } from 'react-icons/fi';
 import { defaultProducts } from '../data/productsData';
 import ProductDetailModal from './ProductDetailModal';
 import { getProductRatingSummary, useReviewsVersion } from '../utils/reviews';
-import { getProductPricing, buildModalProductWithPricing } from '../utils/flashSale';
+import {
+  getProductPricing,
+  getProductStock,
+  applyStockUpdatesToProducts,
+  buildModalProductWithPricing
+} from '../utils/flashSale';
 import { showToast } from '../utils/toast';
 import './Products.css';
 
@@ -57,6 +62,16 @@ function Products() {
 
   useEffect(() => {
     fetchProducts(false);
+
+    const handleProductsUpdated = (event) => {
+      const updatedStocks = event?.detail?.updatedStocks;
+      if (updatedStocks) {
+        setProducts((prev) => applyStockUpdatesToProducts(prev, updatedStocks));
+      }
+      fetchProducts(false);
+    };
+    window.addEventListener('productsUpdated', handleProductsUpdated);
+    return () => window.removeEventListener('productsUpdated', handleProductsUpdated);
   }, [fetchProducts]);
 
   const normalizedCategoryParam = (categoryParam || 'all').toLowerCase();
@@ -128,6 +143,8 @@ function Products() {
           <div className="products-grid">
             {filteredProducts.map((product) => {
               const pricing = getProductPricing(product);
+              const stock = getProductStock(product, products);
+              const isOutOfStock = stock <= 0;
               const openProduct = () => setSelectedProduct(buildModalProductWithPricing(product));
 
               return (
@@ -149,10 +166,15 @@ function Products() {
                     {(() => {
                       const rating = getProductRatingSummary(product.id);
                       return (
-                        <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
-                          <span className="rating-star-icon">★</span>
-                          <strong className="rating-avg-num">{rating.displayAvg}</strong>
-                          <span className="rating-count-text">({rating.count})</span>
+                        <div className="card-meta-status-row">
+                          <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
+                            <span className="rating-star-icon">★</span>
+                            <strong className="rating-avg-num">{rating.displayAvg}</strong>
+                            <span className="rating-count-text">({rating.count})</span>
+                          </div>
+                          <span className={`card-stock-tag ${isOutOfStock ? 'out' : ''}`}>
+                            {isOutOfStock ? 'Hết hàng' : `Còn ${stock}`}
+                          </span>
                         </div>
                       );
                     })()}
@@ -169,13 +191,13 @@ function Products() {
                       </div>
                       <button
                         type="button"
-                        className="add-to-cart-btn"
+                        className={`add-to-cart-btn ${isOutOfStock ? 'is-out' : ''}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           openProduct();
                         }}
                       >
-                        Chọn Mua
+                        {isOutOfStock ? 'Hết hàng' : 'Chọn Mua'}
                       </button>
                     </div>
                   </div>

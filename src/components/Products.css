@@ -1,4 +1,3 @@
-/* Hallmark · v2.0.0 | Products Catalog Complete Grid & Modal */
 .products-page-wrapper {
   background-color: var(--bg-page, #f7f5f0);
   min-height: 82vh;
@@ -45,7 +44,6 @@
   margin-top: 2px;
 }
 
-/* THÔNG BÁO TRẠNG THÁI API */
 .api-status-notice {
   display: flex;
   align-items: center;
@@ -287,13 +285,39 @@
   overflow: hidden;
 }
 
+.card-meta-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
 .product-rating-line {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 12px;
   line-height: 1.2;
-  margin-bottom: 10px;
+  margin-bottom: 0;
+}
+
+.card-stock-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: #57534E;
+  background-color: #F6F4F0;
+  border: 1px solid #E2DCD2;
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.card-stock-tag.out {
+  color: #991b1b;
+  background-color: #fee2e2;
+  border-color: #fca5a5;
 }
 
 .rating-star-icon {
@@ -363,6 +387,15 @@
 
 .add-to-cart-btn:hover {
   background-color: var(--brand-primary-hover, #3f0605);
+}
+
+.add-to-cart-btn.is-out {
+  background-color: #EAE4D8;
+  color: #57534E;
+}
+
+.add-to-cart-btn.is-out:hover {
+  background-color: #DFD9CE;
 }
 
 @media (max-width: 1024px) {
@@ -443,9 +476,18 @@
     overflow: hidden;
   }
 
+  .card-meta-status-row {
+    margin-bottom: 6px;
+  }
+
   .product-rating-line {
     font-size: 11px;
-    margin-bottom: 6px;
+    margin-bottom: 0;
+  }
+
+  .card-stock-tag {
+    font-size: 10px;
+    padding: 1px 6px;
   }
 
   .product-bottom-row {

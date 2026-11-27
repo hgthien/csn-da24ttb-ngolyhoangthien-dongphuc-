@@ -1,4 +1,3 @@
-/* Hallmark · v2.0.0 | Shared Responsive Product Detail Modal & Size Guide */
 .detail-modal-overlay {
   position: fixed;
   inset: 0;
@@ -152,7 +151,7 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 14px;
+  margin-bottom: 8px;
   flex-wrap: wrap;
 }
 
@@ -182,6 +181,37 @@
 .detail-unit {
   font-size: 12.5px;
   color: var(--text-secondary, #57534E);
+}
+
+.detail-stock-row {
+  margin-bottom: 12px;
+}
+
+.detail-stock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid #DFD9CE;
+}
+
+.detail-stock-pill.in-stock {
+  background-color: #F6F4F0;
+  color: #1F1D1A;
+  border-color: #D6CFC2;
+}
+
+.detail-stock-pill.in-stock svg {
+  color: #590907;
+}
+
+.detail-stock-pill.out-of-stock {
+  background-color: #fee2e2;
+  color: #991b1b;
+  border-color: #fca5a5;
 }
 
 .detail-specs {
@@ -260,7 +290,6 @@
   border-color: var(--brand-primary, #590907);
 }
 
-/* BẢNG QUY ĐỔI THAM KHẢO CHIỀU CAO – CÂN NẶNG */
 .size-guide-card {
   background-color: #F6F4F0;
   border: 1px solid #DFD9CE;
@@ -288,12 +317,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
   background-color: #ffffff;
   border: 1px solid #E2DCD2;
   border-radius: 7px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   font-size: 11.5px;
+  line-height: 1.3;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -310,22 +344,25 @@
 .sg-size {
   color: #590907;
   font-weight: 800;
-  white-space: nowrap;
+  white-space: normal;
+  flex-shrink: 0;
 }
 
 .sg-metric {
   color: #1F1D1A;
   font-weight: 500;
-  white-space: nowrap;
+  white-space: normal;
+  min-width: 0;
 }
 
 .sg-weight {
   color: #57534E;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
+  min-width: 0;
+  margin-left: auto;
 }
 
-/* INLINE VALIDATION NOTICE */
 .detail-inline-error {
   display: flex;
   align-items: center;
@@ -409,12 +446,24 @@
   transition: background-color 0.18s ease, transform 0.14s ease;
 }
 
-.detail-add-btn:hover {
+.detail-add-btn:hover:not(:disabled) {
   background-color: var(--brand-primary-hover, #3f0605);
 }
 
-.detail-add-btn:active {
+.detail-add-btn:active:not(:disabled) {
   transform: scale(0.99);
+}
+
+.detail-add-btn:disabled {
+  background-color: #B8B0A4;
+  color: #ffffff;
+  cursor: not-allowed;
+  opacity: 0.9;
+}
+
+.detail-qty-box.disabled {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .detail-guarantees {
@@ -432,7 +481,6 @@
   gap: 5px;
 }
 
-/* KHU VỰC ĐÁNH GIÁ KHÁCH HÀNG TRONG MODAL */
 .detail-reviews-section {
   margin-top: 22px;
   padding-top: 20px;
@@ -715,6 +763,73 @@
 .review-submit-btn:hover {
   background-color: #3f0605;
   transform: translateY(-1px);
+}
+
+.review-gate-card {
+  background-color: #F6F4F0;
+  border: 1px solid #DFD9CE;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-gate-msg {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary, #57534E);
+}
+
+.review-gate-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.review-gate-notice svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.review-gate-notice.locked {
+  background-color: #EAE4D8;
+  border: 1px solid #D6CFC2;
+  color: #1F1D1A;
+}
+
+.review-gate-notice.locked svg {
+  color: #590907;
+}
+
+.review-gate-notice.done {
+  background-color: #F5E8E8;
+  border: 1px solid rgba(89, 9, 7, 0.25);
+  color: #590907;
+}
+
+.review-gate-login-link {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border-radius: 9px;
+  background-color: #590907;
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color 0.16s ease;
+}
+
+.review-gate-login-link:hover {
+  background-color: #3f0605;
 }
 
 @media (max-width: 768px) {

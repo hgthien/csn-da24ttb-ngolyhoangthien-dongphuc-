@@ -5,6 +5,32 @@ import { showToast } from '../utils/toast';
 import './QuoteModal.css';
 
 const VN_PHONE_REGEX = /^(0[3|5|7|8|9])+([0-9]{8})$/;
+const ADMIN_QUOTE_BLOCK_MSG =
+  'Tài khoản Quản trị viên không sử dụng tính năng gửi báo giá của khách hàng.';
+
+const INITIAL_FORM_ERRORS = {
+  fullName: '',
+  phone: '',
+  address: ''
+};
+
+function getLoggedInUserFromStorage() {
+  try {
+    const raw =
+      localStorage.getItem('thien_user') ||
+      localStorage.getItem('userProfile') ||
+      localStorage.getItem('currentUser');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.isLoggedIn || parsed.phone || parsed.email) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function getDiscount(quantity) {
   const qty = Number(quantity) || 0;
@@ -18,6 +44,7 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
   const [formData, setFormData] = useState({
     fullName: '',
     phone: '',
+    address: '',
     category: 'Áo lớp',
     quantity: 30,
     notes: ''
@@ -27,17 +54,18 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
   const submitLockRef = useRef(false);
   const [submittedTicket, setSubmittedTicket] = useState(null);
   const [savedOffline, setSavedOffline] = useState(false);
-  const [phoneError, setPhoneError] = useState('');
+  const [errors, setErrors] = useState(INITIAL_FORM_ERRORS);
 
   const handleResetAndClose = useCallback(() => {
     submitLockRef.current = false;
     setLoading(false);
     setSubmittedTicket(null);
     setSavedOffline(false);
-    setPhoneError('');
+    setErrors(INITIAL_FORM_ERRORS);
     setFormData({
       fullName: '',
       phone: '',
+      address: '',
       category: 'Áo lớp',
       quantity: 30,
       notes: ''
@@ -50,13 +78,18 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
       submitLockRef.current = false;
       setSubmittedTicket(null);
       setSavedOffline(false);
-      setPhoneError('');
-      const cleanPhone = (initialData.phone || initialData.email || '')
-        .replace(/\D/g, '')
-        .slice(0, 10);
+      setErrors(INITIAL_FORM_ERRORS);
+      const loggedUser = getLoggedInUserFromStorage();
+      const prefillName = initialData.fullName || loggedUser?.fullName || loggedUser?.name || '';
+      const rawPhone = initialData.phone || loggedUser?.phone || '';
+      const cleanPhone = String(rawPhone).replace(/\D/g, '').slice(0, 10);
+      const prefillAddress = initialData.address || loggedUser?.address || '';
       setFormData(prev => ({
         ...prev,
-        phone: cleanPhone || ''
+        fullName: prefillName,
+        phone: cleanPhone || '',
+        address: prefillAddress,
+        category: initialData.category || prev.category || 'Áo lớp'
       }));
     }
   }, [isOpen, initialData]);
@@ -73,28 +106,58 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
 
   if (!isOpen) return null;
 
+  const isAdminAccount = getLoggedInUserFromStorage()?.role === 'admin';
   const discountInfo = getDiscount(formData.quantity);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (loading || submitLockRef.current) return;
 
-    const cleanPhone = formData.phone.trim();
-    if (!VN_PHONE_REGEX.test(cleanPhone)) {
-      setPhoneError('Vui lòng nhập số điện thoại hợp lệ (10 chữ số, bắt đầu bằng 03, 05, 07, 08, 09)');
+    const loggedUser = getLoggedInUserFromStorage();
+    if (loggedUser?.role === 'admin') {
+      showToast(ADMIN_QUOTE_BLOCK_MSG, 'warning');
       return;
     }
-    setPhoneError('');
+
+    const cleanFullName = formData.fullName.trim();
+    const cleanPhone = formData.phone.trim();
+    const cleanAddress = formData.address.trim();
+
+    const nextErrors = {
+      fullName: cleanFullName ? '' : 'Vui lòng nhập họ tên, tên lớp hoặc công ty.',
+      phone: !cleanPhone
+        ? 'Vui lòng nhập số điện thoại liên hệ.'
+        : !VN_PHONE_REGEX.test(cleanPhone)
+          ? 'Số điện thoại không hợp lệ (10 số, bắt đầu 03, 05, 07, 08, 09).'
+          : '',
+      address: cleanAddress ? '' : 'Vui lòng nhập địa chỉ nhận hàng / giao áo.'
+    };
+
+    if (nextErrors.fullName || nextErrors.phone || nextErrors.address) {
+      setErrors(nextErrors);
+      return;
+    }
+    setErrors(INITIAL_FORM_ERRORS);
 
     submitLockRef.current = true;
     setLoading(true);
+    const userId = loggedUser?.id ? String(loggedUser.id).trim() : '';
+    const userEmail = loggedUser?.email ? String(loggedUser.email).trim() : '';
+    const userPhone = loggedUser?.phone
+      ? String(loggedUser.phone).replace(/\D/g, '').trim()
+      : '';
+
     const ticketId = 'BG-' + Math.floor(1000 + Math.random() * 9000);
     const newQuote = {
       id: ticketId,
       createdAt: new Date().toISOString(),
       createdDate: new Date().toLocaleString('vi-VN'),
+      ...(userId ? { userId } : {}),
+      ...(userEmail ? { userEmail } : {}),
+      ...(userPhone ? { userPhone } : {}),
       fullName: formData.fullName.trim() || 'Khách hàng',
       phone: cleanPhone,
+      address: cleanAddress,
       category: formData.category,
       quantity: Number(formData.quantity) || 1,
       discountPercent: discountInfo.percent,
@@ -209,6 +272,12 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
                 <span>Số điện thoại / Zalo:</span>
                 <strong>{submittedTicket.phone}</strong>
               </div>
+              {submittedTicket.address && (
+                <div className="quote-summary-row">
+                  <span>Địa chỉ nhận hàng:</span>
+                  <strong>{submittedTicket.address}</strong>
+                </div>
+              )}
               <div className="quote-summary-row">
                 <span>Danh mục:</span>
                 <strong>{submittedTicket.category}</strong>
@@ -244,24 +313,37 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
               <h2 className="quote-modal-title">Yêu Cầu Thiết Kế & Báo Giá Nhanh</h2>
             </div>
 
-            <form onSubmit={handleSubmit} className="quote-modal-form">
+            <form onSubmit={handleSubmit} className="quote-modal-form" noValidate>
               <div className="quote-form-grid">
                 <div className="quote-form-group">
-                  <label>Họ tên / Tên lớp / Tên công ty</label>
+                  <label htmlFor="quote-fullname">Họ tên / Lớp / Công ty *</label>
                   <input
+                    id="quote-fullname"
                     type="text"
+                    required
+                    aria-invalid={Boolean(errors.fullName)}
+                    className={errors.fullName ? 'has-error' : ''}
                     placeholder="Ví dụ: Lớp 12A1 hoặc Cty Tân Phát"
                     value={formData.fullName}
-                    onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, fullName: e.target.value });
+                      if (errors.fullName) {
+                        setErrors(prev => ({ ...prev, fullName: '' }));
+                      }
+                    }}
                   />
+                  {errors.fullName && <span className="field-error-msg">{errors.fullName}</span>}
                 </div>
 
                 <div className="quote-form-group">
-                  <label>Số điện thoại / Zalo nhận thiết kế 3D *</label>
+                  <label htmlFor="quote-phone">Số điện thoại / Zalo *</label>
                   <input
+                    id="quote-phone"
                     type="tel"
                     required
                     maxLength={10}
+                    aria-invalid={Boolean(errors.phone)}
+                    className={errors.phone ? 'has-error' : ''}
                     placeholder="09xx xxx xxx (10 số)"
                     value={formData.phone}
                     onInput={(e) => {
@@ -270,12 +352,12 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
                     onChange={(e) => {
                       const val = e.target.value.replace(/\D/g, '').slice(0, 10);
                       setFormData({ ...formData, phone: val });
-                      if (VN_PHONE_REGEX.test(val)) {
-                        setPhoneError('');
+                      if (errors.phone) {
+                        setErrors(prev => ({ ...prev, phone: '' }));
                       }
                     }}
                   />
-                  {phoneError && <span className="field-error-msg">{phoneError}</span>}
+                  {errors.phone && <span className="field-error-msg">{errors.phone}</span>}
                 </div>
               </div>
 
@@ -306,6 +388,26 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
               </div>
 
               <div className="quote-form-group">
+                <label htmlFor="quote-address">Địa chỉ nhận hàng / giao áo *</label>
+                <input
+                  id="quote-address"
+                  type="text"
+                  required
+                  aria-invalid={Boolean(errors.address)}
+                  className={errors.address ? 'has-error' : ''}
+                  placeholder="Số nhà, đường, phường/xã, quận/huyện, tỉnh/thành phố..."
+                  value={formData.address}
+                  onChange={(e) => {
+                    setFormData({ ...formData, address: e.target.value });
+                    if (errors.address) {
+                      setErrors(prev => ({ ...prev, address: '' }));
+                    }
+                  }}
+                />
+                {errors.address && <span className="field-error-msg">{errors.address}</span>}
+              </div>
+
+              <div className="quote-form-group">
                 <label>Ghi chú chi tiết (Màu sắc, slogan, ngày cần áo...)</label>
                 <textarea
                   rows="2"
@@ -314,6 +416,12 @@ function QuoteModal({ isOpen, onClose, initialData = {} }) {
                   onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
                 />
               </div>
+
+              {isAdminAccount && (
+                <p className="quote-offline-warning" role="alert">
+                  {ADMIN_QUOTE_BLOCK_MSG}
+                </p>
+              )}
 
               <button
                 type="submit"

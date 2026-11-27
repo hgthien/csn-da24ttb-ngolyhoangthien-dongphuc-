@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import {
   FiX,
   FiCheck,
@@ -7,17 +8,27 @@ import {
   FiTruck,
   FiLayers,
   FiAlertCircle,
-  FiInfo
+  FiInfo,
+  FiPackage,
+  FiLock
 } from 'react-icons/fi';
 import {
   getReviewsByProductId,
   getProductRatingSummary,
   addProductReview,
-  getLoggedInReviewerName
+  getLoggedInReviewerName,
+  getCurrentLoggedInUser,
+  hasUserPurchasedProduct,
+  hasUserReviewedProduct
 } from '../utils/reviews';
-import { getProductPricing, syncCartPricingByProductId } from '../utils/flashSale';
+import { getProductPricing, getProductStock, syncCartPricingByProductId } from '../utils/flashSale';
 import { showToast } from '../utils/toast';
 import './ProductDetailModal.css';
+
+const ADMIN_ORDER_BLOCK_MSG =
+  'Tài khoản Quản trị viên không thể đặt hàng. Vui lòng sử dụng tài khoản khách hàng.';
+const ADMIN_REVIEW_LOCK_MSG =
+  'Tài khoản Quản trị viên không sử dụng tính năng đánh giá của khách hàng.';
 
 const RATING_LABELS = {
   1: 'Chưa hài lòng',
@@ -39,9 +50,14 @@ const SIZE_GUIDE_DATA = [
 function ProductDetailModal({ product, onClose }) {
   const [selectedSize, setSelectedSize] = useState('');
   const [detailQty, setDetailQty] = useState(1);
+  const [liveStock, setLiveStock] = useState(0);
   const [formNotice, setFormNotice] = useState('');
   const [reviews, setReviews] = useState([]);
   const [ratingSummary, setRatingSummary] = useState({ average: 5, count: 0, displayAvg: '5.0' });
+  const [reviewEligibility, setReviewEligibility] = useState({
+    status: 'CHECKING',
+    message: ''
+  });
   const [reviewRating, setReviewRating] = useState(5);
   const [hoverRating, setHoverRating] = useState(0);
   const [reviewerName, setReviewerName] = useState('');
@@ -51,19 +67,136 @@ function ProductDetailModal({ product, onClose }) {
   const reviewsSectionRef = useRef(null);
 
   useEffect(() => {
-    if (product) {
-      setSelectedSize('');
-      setDetailQty(1);
-      setFormNotice('');
+    if (!product) return undefined;
+
+    let cancelled = false;
+    setSelectedSize('');
+    setDetailQty(1);
+    setLiveStock(getProductStock(product));
+    setFormNotice('');
+    setReviews(getReviewsByProductId(product.id));
+    setRatingSummary(getProductRatingSummary(product.id));
+    setReviewRating(5);
+    setHoverRating(0);
+    setReviewerName(getLoggedInReviewerName());
+    setReviewSize('');
+    setReviewComment('');
+    setReviewError('');
+
+    const syncLiveStock = async () => {
+      try {
+        const res = await fetch(
+          `http://localhost:3000/products/${encodeURIComponent(product.id)}`
+        );
+        if (!res.ok) return;
+        const freshProd = await res.json();
+        if (!cancelled && freshProd && freshProd.id !== undefined) {
+          setLiveStock(getProductStock(freshProd));
+        }
+      } catch {
+      }
+    };
+
+    const evaluateReviewEligibility = async () => {
+      const currentUser = getCurrentLoggedInUser();
+      if (!currentUser) {
+        if (!cancelled) {
+          setReviewEligibility({
+            status: 'NOT_LOGGED_IN',
+            message: 'Vui lòng đăng nhập tài khoản đã mua sản phẩm để gửi đánh giá.'
+          });
+        }
+        return;
+      }
+
+      if (currentUser.role === 'admin') {
+        if (!cancelled) {
+          setReviewEligibility({
+            status: 'ADMIN_LOCKED',
+            message: ADMIN_REVIEW_LOCK_MSG
+          });
+        }
+        return;
+      }
+
+      if (!cancelled) {
+        setReviewEligibility({ status: 'CHECKING', message: '' });
+      }
+
+      let ordersList = [];
+      try {
+        const res = await fetch('http://localhost:3000/orders');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        ordersList = Array.isArray(data) ? data : data?.orders || [];
+      } catch {
+        try {
+          const cached = JSON.parse(localStorage.getItem('orders') || '[]');
+          ordersList = Array.isArray(cached) ? cached : [];
+        } catch {
+          ordersList = [];
+        }
+      }
+
+      if (cancelled) return;
+
+      const purchased = hasUserPurchasedProduct(ordersList, currentUser, product.id);
+      if (!purchased) {
+        setReviewEligibility({
+          status: 'NOT_PURCHASED',
+          message: 'Chỉ khách hàng đã mua sản phẩm này mới có thể gửi đánh giá.'
+        });
+        return;
+      }
+
+      const alreadyReviewed = hasUserReviewedProduct(product.id, currentUser);
+      if (alreadyReviewed) {
+        setReviewEligibility({
+          status: 'ALREADY_REVIEWED',
+          message: 'Bạn đã đánh giá sản phẩm này rồi (mỗi tài khoản chỉ được đánh giá 1 lần).'
+        });
+        return;
+      }
+
+      setReviewEligibility({ status: 'ELIGIBLE', message: '' });
+    };
+
+    syncLiveStock();
+    evaluateReviewEligibility();
+
+    const handleProductsUpdated = (event) => {
+      const updatedStocks = event?.detail?.updatedStocks;
+      const key = String(product.id);
+      if (
+        updatedStocks &&
+        Object.prototype.hasOwnProperty.call(updatedStocks, key) &&
+        !cancelled
+      ) {
+        setLiveStock(Math.max(0, Math.floor(Number(updatedStocks[key]) || 0)));
+      } else {
+        syncLiveStock();
+      }
+    };
+
+    const handleEligibilityRefresh = () => {
       setReviews(getReviewsByProductId(product.id));
       setRatingSummary(getProductRatingSummary(product.id));
-      setReviewRating(5);
-      setHoverRating(0);
       setReviewerName(getLoggedInReviewerName());
-      setReviewSize('');
-      setReviewComment('');
-      setReviewError('');
-    }
+      evaluateReviewEligibility();
+    };
+
+    window.addEventListener('productsUpdated', handleProductsUpdated);
+    window.addEventListener('ordersUpdated', handleEligibilityRefresh);
+    window.addEventListener('reviewsUpdated', handleEligibilityRefresh);
+    window.addEventListener('storage', handleEligibilityRefresh);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('productsUpdated', handleProductsUpdated);
+      window.removeEventListener('ordersUpdated', handleEligibilityRefresh);
+      window.removeEventListener('reviewsUpdated', handleEligibilityRefresh);
+      window.removeEventListener('storage', handleEligibilityRefresh);
+    };
   }, [product]);
 
   useEffect(() => {
@@ -99,6 +232,7 @@ function ProductDetailModal({ product, onClose }) {
         )
     : 0;
 
+  const isOutOfStock = liveStock <= 0;
   const hasSizes = Array.isArray(product.sizes) && product.sizes.length > 0;
   const numericQty = Number(detailQty) || 0;
 
@@ -112,6 +246,33 @@ function ProductDetailModal({ product, onClose }) {
 
   const handleSubmitReview = (e) => {
     e.preventDefault();
+    const currentUser = getCurrentLoggedInUser();
+    if (!currentUser) {
+      setReviewEligibility({
+        status: 'NOT_LOGGED_IN',
+        message: 'Vui lòng đăng nhập tài khoản đã mua sản phẩm để gửi đánh giá.'
+      });
+      return;
+    }
+    if (currentUser.role === 'admin') {
+      setReviewEligibility({
+        status: 'ADMIN_LOCKED',
+        message: ADMIN_REVIEW_LOCK_MSG
+      });
+      showToast(ADMIN_REVIEW_LOCK_MSG, 'warning');
+      return;
+    }
+    if (reviewEligibility.status !== 'ELIGIBLE') {
+      return;
+    }
+    if (hasUserReviewedProduct(product.id, currentUser)) {
+      setReviewEligibility({
+        status: 'ALREADY_REVIEWED',
+        message: 'Bạn đã đánh giá sản phẩm này rồi (mỗi tài khoản chỉ được đánh giá 1 lần).'
+      });
+      return;
+    }
+
     const cleanName = reviewerName.trim();
     const cleanComment = reviewComment.trim();
 
@@ -128,7 +289,10 @@ function ProductDetailModal({ product, onClose }) {
       reviewerName: cleanName,
       rating: reviewRating,
       size: reviewSize || selectedSize || '',
-      comment: cleanComment
+      comment: cleanComment,
+      userId: currentUser.id,
+      userEmail: currentUser.email,
+      userPhone: currentUser.phone
     });
 
     setReviews(updated);
@@ -137,14 +301,30 @@ function ProductDetailModal({ product, onClose }) {
     setReviewRating(5);
     setHoverRating(0);
     setReviewError('');
+    setReviewEligibility({
+      status: 'ALREADY_REVIEWED',
+      message: 'Bạn đã đánh giá sản phẩm này rồi (mỗi tài khoản chỉ được đánh giá 1 lần).'
+    });
     showToast('Cảm ơn bạn đã gửi đánh giá sản phẩm!', 'success');
   };
 
-  const handleGuideRowClick = (guideSize) => {
-    if (!hasSizes) return;
-    const match = product.sizes.find(
-      (s) => s === guideSize || s.startsWith(`${guideSize} `) || s.includes(guideSize)
+  const normalizeSizeToken = (val) => String(val || '').trim().toUpperCase();
+
+  const findMatchingProductSize = (guideSize) => {
+    if (!hasSizes) return undefined;
+    const targetToken = normalizeSizeToken(guideSize);
+    return (
+      product.sizes.find((s) => normalizeSizeToken(s) === targetToken) ||
+      product.sizes.find((s) => normalizeSizeToken(s).startsWith(`${targetToken} `))
     );
+  };
+
+  const visibleSizeGuideRows = hasSizes
+    ? SIZE_GUIDE_DATA.filter((row) => Boolean(findMatchingProductSize(row.size)))
+    : [];
+
+  const handleGuideRowClick = (guideSize) => {
+    const match = findMatchingProductSize(guideSize);
     if (match) {
       handleSelectSize(match);
     }
@@ -152,14 +332,29 @@ function ProductDetailModal({ product, onClose }) {
 
   const isGuideRowActive = (guideSize) => {
     if (!selectedSize) return false;
+    const selectedToken = normalizeSizeToken(selectedSize);
+    const guideToken = normalizeSizeToken(guideSize);
     return (
-      selectedSize === guideSize ||
-      selectedSize.startsWith(`${guideSize} `) ||
-      selectedSize.toLowerCase().includes(guideSize.toLowerCase())
+      selectedToken === guideToken ||
+      selectedToken.startsWith(`${guideToken} `)
     );
   };
 
   const handleAdd = () => {
+    const currentUser = getCurrentLoggedInUser();
+    if (currentUser?.role === 'admin') {
+      setFormNotice(ADMIN_ORDER_BLOCK_MSG);
+      showToast(ADMIN_ORDER_BLOCK_MSG, 'warning');
+      return;
+    }
+
+    if (isOutOfStock) {
+      const msg = `Sản phẩm "${product.name}" hiện đã hết hàng.`;
+      setFormNotice(msg);
+      showToast(msg, 'error');
+      return;
+    }
+
     if (hasSizes && !selectedSize) {
       setFormNotice('Vui lòng chọn kích cỡ (Size / Quy cách) trước khi thêm vào giỏ hàng.');
       return;
@@ -175,6 +370,21 @@ function ProductDetailModal({ product, onClose }) {
 
     try {
       const cart = JSON.parse(localStorage.getItem('cart')) || [];
+      const existingTotalForProduct = cart
+        .filter((item) => String(item.id) === String(product.id))
+        .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+
+      if (existingTotalForProduct + parsedQty > liveStock) {
+        const remaining = Math.max(0, liveStock - existingTotalForProduct);
+        const limitMsg =
+          remaining <= 0
+            ? `Bạn đã thêm tối đa ${liveStock} sản phẩm "${product.name}" trong giỏ hàng (gộp tất cả size).`
+            : `Tồn kho chỉ còn ${liveStock} sản phẩm (trong giỏ đã có ${existingTotalForProduct}). Bạn chỉ có thể thêm tối đa ${remaining} sản phẩm nữa.`;
+        setFormNotice(limitMsg);
+        showToast(limitMsg, 'warning');
+        return;
+      }
+
       const existingIndex = cart.findIndex(
         (item) =>
           String(item.id) === String(product.id) &&
@@ -190,6 +400,7 @@ function ProductDetailModal({ product, onClose }) {
         printTech: product.printTech,
         minOrder: product.minOrder,
         sizes: product.sizes,
+        stock: liveStock,
         price: activeUnitPrice,
         size: finalSize
       };
@@ -312,6 +523,20 @@ function ProductDetailModal({ product, onClose }) {
               <span className="detail-unit">/ sản phẩm (Giá sỉ tận xưởng)</span>
             </div>
 
+            <div className="detail-stock-row">
+              {isOutOfStock ? (
+                <span className="detail-stock-pill out-of-stock">
+                  <FiAlertCircle size={13} />
+                  <span>Hết hàng</span>
+                </span>
+              ) : (
+                <span className="detail-stock-pill in-stock">
+                  <FiPackage size={13} />
+                  <span>Còn {liveStock} sản phẩm</span>
+                </span>
+              )}
+            </div>
+
             <div className="detail-specs">
               <div className="spec-row">
                 <FiLayers className="spec-icon" />
@@ -358,29 +583,38 @@ function ProductDetailModal({ product, onClose }) {
                   ))}
                 </div>
 
-                {/* BẢNG QUY ĐỔI THAM KHẢO CHIỀU CAO – CÂN NẶNG */}
-                <div className="size-guide-card">
-                  <div className="size-guide-header">
-                    <FiInfo size={13} />
-                    <span>Bảng quy đổi tham khảo (Chiều cao – Cân nặng)</span>
+                {visibleSizeGuideRows.length > 0 && (
+                  <div className="size-guide-card">
+                    <div className="size-guide-header">
+                      <FiInfo size={13} />
+                      <span>Bảng quy đổi tham khảo (Chiều cao – Cân nặng)</span>
+                    </div>
+                    <div className="size-guide-grid">
+                      {visibleSizeGuideRows.map((row) => {
+                        const active = isGuideRowActive(row.size);
+                        return (
+                          <div
+                            key={row.size}
+                            role="button"
+                            tabIndex={0}
+                            className={`size-guide-row ${active ? 'active' : ''}`}
+                            onClick={() => handleGuideRowClick(row.size)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleGuideRowClick(row.size);
+                              }
+                            }}
+                          >
+                            <strong className="sg-size">{row.size}</strong>
+                            <span className="sg-metric">{row.height}</span>
+                            <span className="sg-weight">{row.weight}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="size-guide-grid">
-                    {SIZE_GUIDE_DATA.map((row) => {
-                      const active = isGuideRowActive(row.size);
-                      return (
-                        <div
-                          key={row.size}
-                          className={`size-guide-row ${active ? 'active' : ''}`}
-                          onClick={() => handleGuideRowClick(row.size)}
-                        >
-                          <strong className="sg-size">{row.size}</strong>
-                          <span className="sg-metric">{row.height}</span>
-                          <span className="sg-weight">{row.weight}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                )}
               </div>
             )}
 
@@ -392,10 +626,11 @@ function ProductDetailModal({ product, onClose }) {
             )}
 
             <div className="detail-actions">
-              <div className="detail-qty-box">
+              <div className={`detail-qty-box ${isOutOfStock ? 'disabled' : ''}`}>
                 <button
                   type="button"
                   aria-label="Giảm số lượng"
+                  disabled={isOutOfStock}
                   onClick={() => {
                     const next = Math.max(0, (Number(detailQty) || 0) - 1);
                     setDetailQty(next);
@@ -407,10 +642,11 @@ function ProductDetailModal({ product, onClose }) {
                 <input
                   type="number"
                   min="0"
-                  max="9999"
+                  max={isOutOfStock ? 0 : liveStock}
+                  disabled={isOutOfStock}
                   aria-label="Số lượng"
                   className="detail-qty-input"
-                  value={detailQty}
+                  value={isOutOfStock ? 0 : detailQty}
                   onChange={(e) => {
                     const val = e.target.value;
                     if (val === '') {
@@ -418,7 +654,7 @@ function ProductDetailModal({ product, onClose }) {
                       return;
                     }
                     const parsed = parseInt(val, 10);
-                    setDetailQty(Number.isNaN(parsed) ? 0 : parsed);
+                    setDetailQty(Number.isNaN(parsed) ? 0 : Math.max(0, parsed));
                     if (parsed >= 1 && (!hasSizes || selectedSize)) {
                       setFormNotice('');
                     }
@@ -427,8 +663,17 @@ function ProductDetailModal({ product, onClose }) {
                 <button
                   type="button"
                   aria-label="Tăng số lượng"
+                  disabled={isOutOfStock}
                   onClick={() => {
-                    const next = (Number(detailQty) || 0) + 1;
+                    const current = Number(detailQty) || 0;
+                    if (current >= liveStock) {
+                      showToast(
+                        `Số lượng đặt không thể vượt quá tồn kho (${liveStock} sản phẩm).`,
+                        'warning'
+                      );
+                      return;
+                    }
+                    const next = current + 1;
                     setDetailQty(next);
                     if (next >= 1 && (!hasSizes || selectedSize)) {
                       setFormNotice('');
@@ -442,11 +687,14 @@ function ProductDetailModal({ product, onClose }) {
               <button
                 type="button"
                 className="detail-add-btn"
+                disabled={isOutOfStock}
                 onClick={handleAdd}
               >
-                THÊM VÀO GIỎ (
-                {(activeUnitPrice * Math.max(0, numericQty)).toLocaleString('vi-VN')}{' '}
-                đ)
+                {isOutOfStock
+                  ? 'HẾT HÀNG'
+                  : `THÊM VÀO GIỎ (${(
+                      activeUnitPrice * Math.max(0, numericQty)
+                    ).toLocaleString('vi-VN')} đ)`}
               </button>
             </div>
 
@@ -461,7 +709,6 @@ function ProductDetailModal({ product, onClose }) {
           </div>
         </div>
 
-        {/* KHU VỰC ĐÁNH GIÁ TỪ KHÁCH HÀNG */}
         <div className="detail-reviews-section" ref={reviewsSectionRef}>
           <div className="reviews-section-head">
             <div>
@@ -523,96 +770,125 @@ function ProductDetailModal({ product, onClose }) {
               )}
             </div>
 
-            <form className="review-form-card" onSubmit={handleSubmitReview} noValidate>
-              <h4 className="review-form-title">Gửi đánh giá của bạn</h4>
+            {reviewEligibility.status === 'ELIGIBLE' ? (
+              <form className="review-form-card" onSubmit={handleSubmitReview} noValidate>
+                <h4 className="review-form-title">Gửi đánh giá của bạn</h4>
 
-              <div className="review-star-picker-row">
-                <span className="review-field-label">Chọn số sao:</span>
-                <div className="review-star-picker" role="radiogroup" aria-label="Chọn số sao">
-                  {[1, 2, 3, 4, 5].map((star) => {
-                    const active = star <= (hoverRating || reviewRating);
-                    return (
-                      <button
-                        key={star}
-                        type="button"
-                        className={`star-pick-btn ${active ? 'active' : ''}`}
-                        onMouseEnter={() => setHoverRating(star)}
-                        onMouseLeave={() => setHoverRating(0)}
-                        onClick={() => {
-                          setReviewRating(star);
-                          if (reviewError) setReviewError('');
-                        }}
-                        aria-label={`${star} sao`}
-                      >
-                        ★
-                      </button>
-                    );
-                  })}
-                  <span className="star-pick-label">
-                    {RATING_LABELS[hoverRating || reviewRating]}
-                  </span>
+                <div className="review-star-picker-row">
+                  <span className="review-field-label">Chọn số sao:</span>
+                  <div className="review-star-picker" role="radiogroup" aria-label="Chọn số sao">
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const active = star <= (hoverRating || reviewRating);
+                      return (
+                        <button
+                          key={star}
+                          type="button"
+                          className={`star-pick-btn ${active ? 'active' : ''}`}
+                          onMouseEnter={() => setHoverRating(star)}
+                          onMouseLeave={() => setHoverRating(0)}
+                          onClick={() => {
+                            setReviewRating(star);
+                            if (reviewError) setReviewError('');
+                          }}
+                          aria-label={`${star} sao`}
+                        >
+                          ★
+                        </button>
+                      );
+                    })}
+                    <span className="star-pick-label">
+                      {RATING_LABELS[hoverRating || reviewRating]}
+                    </span>
+                  </div>
                 </div>
-              </div>
 
-              <div className="review-form-row-2">
+                <div className="review-form-row-2">
+                  <div className="review-input-group">
+                    <label htmlFor="reviewer-name-input">Tên của bạn *</label>
+                    <input
+                      id="reviewer-name-input"
+                      type="text"
+                      placeholder="VD: Minh Anh / Lớp 12A1"
+                      value={reviewerName}
+                      onChange={(e) => {
+                        setReviewerName(e.target.value);
+                        if (reviewError) setReviewError('');
+                      }}
+                    />
+                  </div>
+
+                  {hasSizes && (
+                    <div className="review-input-group">
+                      <label htmlFor="review-size-select">Size đã đặt (nếu có)</label>
+                      <select
+                        id="review-size-select"
+                        value={reviewSize}
+                        onChange={(e) => setReviewSize(e.target.value)}
+                      >
+                        <option value="">Không ghi size</option>
+                        {product.sizes.map((sz) => (
+                          <option key={sz} value={sz}>
+                            {sz}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+
                 <div className="review-input-group">
-                  <label htmlFor="reviewer-name-input">Tên của bạn *</label>
-                  <input
-                    id="reviewer-name-input"
-                    type="text"
-                    placeholder="VD: Minh Anh / Lớp 12A1"
-                    value={reviewerName}
+                  <label htmlFor="review-comment-input">Nhận xét chi tiết *</label>
+                  <textarea
+                    id="review-comment-input"
+                    rows="2"
+                    placeholder="Chất liệu vải, độ đứng form, hình in thêu thế nào..."
+                    value={reviewComment}
                     onChange={(e) => {
-                      setReviewerName(e.target.value);
+                      setReviewComment(e.target.value);
                       if (reviewError) setReviewError('');
                     }}
                   />
                 </div>
 
-                {hasSizes && (
-                  <div className="review-input-group">
-                    <label htmlFor="review-size-select">Size đã đặt (nếu có)</label>
-                    <select
-                      id="review-size-select"
-                      value={reviewSize}
-                      onChange={(e) => setReviewSize(e.target.value)}
-                    >
-                      <option value="">Không ghi size</option>
-                      {product.sizes.map((sz) => (
-                        <option key={sz} value={sz}>
-                          {sz}
-                        </option>
-                      ))}
-                    </select>
+                {reviewError && (
+                  <div className="review-form-error" role="alert">
+                    <FiAlertCircle size={14} />
+                    <span>{reviewError}</span>
                   </div>
                 )}
+
+                <button type="submit" className="review-submit-btn">
+                  Gửi đánh giá
+                </button>
+              </form>
+            ) : (
+              <div className="review-gate-card" role="status">
+                <h4 className="review-form-title">Gửi đánh giá của bạn</h4>
+                {reviewEligibility.status === 'CHECKING' ? (
+                  <p className="review-gate-msg">Đang kiểm tra điều kiện đánh giá...</p>
+                ) : (
+                  <>
+                    <div
+                      className={`review-gate-notice ${
+                        reviewEligibility.status === 'ALREADY_REVIEWED' ? 'done' : 'locked'
+                      }`}
+                    >
+                      <FiLock size={15} />
+                      <span>{reviewEligibility.message}</span>
+                    </div>
+                    {reviewEligibility.status === 'NOT_LOGGED_IN' && (
+                      <Link
+                        to="/tai-khoan"
+                        onClick={onClose}
+                        className="review-gate-login-link"
+                      >
+                        Đi tới trang Tài khoản / Đăng nhập
+                      </Link>
+                    )}
+                  </>
+                )}
               </div>
-
-              <div className="review-input-group">
-                <label htmlFor="review-comment-input">Nhận xét chi tiết *</label>
-                <textarea
-                  id="review-comment-input"
-                  rows="2"
-                  placeholder="Chất liệu vải, độ đứng form, hình in thêu thế nào..."
-                  value={reviewComment}
-                  onChange={(e) => {
-                    setReviewComment(e.target.value);
-                    if (reviewError) setReviewError('');
-                  }}
-                />
-              </div>
-
-              {reviewError && (
-                <div className="review-form-error" role="alert">
-                  <FiAlertCircle size={14} />
-                  <span>{reviewError}</span>
-                </div>
-              )}
-
-              <button type="submit" className="review-submit-btn">
-                Gửi đánh giá
-              </button>
-            </form>
+            )}
           </div>
         </div>
       </div>

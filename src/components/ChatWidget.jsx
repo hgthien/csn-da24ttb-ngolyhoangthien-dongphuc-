@@ -63,7 +63,6 @@ function ChatWidget() {
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {
-      // fallback
     }
     return [createWelcomeMessage()];
   });
@@ -104,7 +103,6 @@ function ChatWidget() {
     try {
       sessionStorage.setItem('thien_chat_history', JSON.stringify(messages));
     } catch {
-      // ignore
     }
   }, [messages]);
 
@@ -199,7 +197,6 @@ function ChatWidget() {
 
   return (
     <div className="chat-widget-root">
-      {/* KHUNG TRÒ CHUYỆN */}
       {isOpen && (
         <div
           className="chat-window-box"
@@ -207,7 +204,6 @@ function ChatWidget() {
           aria-modal="true"
           aria-label="Khung chat tư vấn"
         >
-          {/* HEADER */}
           <div className="chat-header">
             <div className="chat-header-info">
               <div className="chat-avatar-box">
@@ -230,7 +226,6 @@ function ChatWidget() {
             </button>
           </div>
 
-          {/* THANH TIỆN ÍCH XÓA LỊCH SỬ */}
           <div className="chat-subbar">
             <span className="chat-session-note">Lưu tự động trong phiên</span>
             <button
@@ -244,7 +239,6 @@ function ChatWidget() {
             </button>
           </div>
 
-          {/* BODY / MESSAGES */}
           <div className="chat-body" ref={chatBodyRef} aria-live="polite">
             <div className="chat-date-chip">Hôm nay</div>
 
@@ -279,7 +273,6 @@ function ChatWidget() {
               </div>
             )}
 
-            {/* GỢI Ý HỎI NHANH */}
             <div className="chat-quick-section">
               <span className="quick-title">Câu hỏi phổ biến:</span>
               <div className="quick-chips-list">
@@ -299,7 +292,6 @@ function ChatWidget() {
             <div ref={messagesEndRef} className="chat-scroll-anchor" aria-hidden="true" />
           </div>
 
-          {/* INPUT BAR */}
           <form
             className="chat-footer-form"
             onSubmit={(e) => {
@@ -329,7 +321,6 @@ function ChatWidget() {
         </div>
       )}
 
-      {/* NÚT BONG BÓNG MỞ CHAT */}
       <button
         type="button"
         className={`chat-toggle-btn ${isOpen ? 'active' : ''}`}

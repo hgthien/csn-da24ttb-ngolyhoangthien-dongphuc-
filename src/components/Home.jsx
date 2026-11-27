@@ -19,6 +19,8 @@ import {
   FEATURED_PRODUCT_SPECS,
   getBaseProductPrice,
   getProductPricing,
+  getProductStock,
+  applyStockUpdatesToProducts,
   buildFlashSaleItem,
   buildModalProductWithPricing
 } from '../utils/flashSale';
@@ -85,6 +87,16 @@ function Home() {
 
   useEffect(() => {
     fetchCatalogProducts(false);
+
+    const handleProductsUpdated = (event) => {
+      const updatedStocks = event?.detail?.updatedStocks;
+      if (updatedStocks) {
+        setCatalogProducts((prev) => applyStockUpdatesToProducts(prev, updatedStocks));
+      }
+      fetchCatalogProducts(false);
+    };
+    window.addEventListener('productsUpdated', handleProductsUpdated);
+    return () => window.removeEventListener('productsUpdated', handleProductsUpdated);
   }, [fetchCatalogProducts]);
 
   useEffect(() => {
@@ -138,7 +150,7 @@ function Home() {
       catalogProducts.find((p) => String(p.id) === String(cfg.id)) ||
       catalogProducts[idx] ||
       defaultProducts.find((p) => String(p.id) === String(cfg.id));
-    return matchedProduct ? buildFlashSaleItem(matchedProduct, cfg) : null;
+    return matchedProduct ? buildFlashSaleItem(matchedProduct, cfg, catalogProducts) : null;
   }).filter(Boolean);
 
   const fabrics = [
@@ -336,7 +348,6 @@ function Home() {
         </div>
       </section>
 
-      {/* 5. DẢI BĂNG ĐEN TÁCH NHỊP (THEO VIDEO 00:12) */}
       <div className="editorial-ribbon" aria-hidden="true">
         <div className="container ribbon-inner">
           <span>Xưởng may trực tiếp THIEN OUTFITS</span>
@@ -349,7 +360,6 @@ function Home() {
         </div>
       </div>
 
-      {/* 6. BỘ SƯU TẬP 2 CỘT LỚN (THEO VIDEO 00:14) */}
       <section className="section-block section-collection">
         <div className="container">
           <div className="section-heading-center">
@@ -370,7 +380,6 @@ function Home() {
         </div>
       </section>
 
-      {/* 6B. FLASH SALE — ƯU ĐÃI ĐẶT MAY TRONG NGÀY */}
       <section className="section-block section-border-top section-flash-sale" id="flash-sale">
         <div className="container">
           <div className="flash-sale-header">
@@ -422,6 +431,8 @@ function Home() {
 
           <div className="flash-sale-grid">
             {flashSaleProducts.map((item) => {
+              const stock = getProductStock(item, catalogProducts);
+              const isOutOfStock = stock <= 0;
               const openFlashProduct = () => {
                 setSelectedProduct(buildModalProductWithPricing(item));
               };
@@ -456,10 +467,15 @@ function Home() {
                     {(() => {
                       const rating = getProductRatingSummary(item.id);
                       return (
-                        <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
-                          <span className="rating-star-icon">★</span>
-                          <strong className="rating-avg-num">{rating.displayAvg}</strong>
-                          <span className="rating-count-text">({rating.count})</span>
+                        <div className="card-meta-status-row">
+                          <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
+                            <span className="rating-star-icon">★</span>
+                            <strong className="rating-avg-num">{rating.displayAvg}</strong>
+                            <span className="rating-count-text">({rating.count})</span>
+                          </div>
+                          <span className={`card-stock-tag ${isOutOfStock ? 'out' : ''}`}>
+                            {isOutOfStock ? 'Hết hàng' : `Còn ${stock}`}
+                          </span>
                         </div>
                       );
                     })()}
@@ -481,16 +497,16 @@ function Home() {
                         />
                       </div>
                       <span className="flash-progress-label">
-                        Đã đặt {item.bookedSlots}/{item.totalSlots} suất
+                        Đã đặt {item.claimedSlots}/{item.totalSlots} suất
                       </span>
                     </div>
 
                     <button
                       type="button"
-                      className="flash-sale-cta"
+                      className={`flash-sale-cta ${isOutOfStock ? 'is-out' : ''}`}
                       onClick={openFlashProduct}
                     >
-                      Chọn size / Đặt ưu đãi
+                      {isOutOfStock ? 'Hết hàng • Xem chi tiết' : 'Chọn size / Đặt ưu đãi'}
                     </button>
                   </div>
                 </div>
@@ -500,7 +516,6 @@ function Home() {
         </div>
       </section>
 
-      {/* 7. KỆ 8 SẢN PHẨM THỰC TẾ CÓ LỌC NHANH (GIỮ NGUYÊN TÍNH NĂNG CỐT LÕI) */}
       <section className="section-block section-border-top section-featured-products">
         <div className="container">
           <div className="section-heading-row">
@@ -530,6 +545,8 @@ function Home() {
           <div className="home-product-grid">
             {filteredProducts.map((item) => {
               const pricing = getProductPricing(item);
+              const stock = getProductStock(item, catalogProducts);
+              const isOutOfStock = stock <= 0;
               const rating = getProductRatingSummary(item.id);
 
               const openHomeProduct = () => {
@@ -574,10 +591,15 @@ function Home() {
                   <div className="minimal-prod-body">
                     <span className="minimal-prod-cat">{item.catLabel}</span>
                     <h3>{item.name}</h3>
-                    <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
-                      <span className="rating-star-icon">★</span>
-                      <strong className="rating-avg-num">{rating.displayAvg}</strong>
-                      <span className="rating-count-text">({rating.count})</span>
+                    <div className="card-meta-status-row">
+                      <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
+                        <span className="rating-star-icon">★</span>
+                        <strong className="rating-avg-num">{rating.displayAvg}</strong>
+                        <span className="rating-count-text">({rating.count})</span>
+                      </div>
+                      <span className={`card-stock-tag ${isOutOfStock ? 'out' : ''}`}>
+                        {isOutOfStock ? 'Hết hàng' : `Còn ${stock}`}
+                      </span>
                     </div>
                     <div className="minimal-prod-footer">
                       <div className="minimal-prod-price-group">
@@ -590,7 +612,9 @@ function Home() {
                           </span>
                         )}
                       </div>
-                      <span className="minimal-prod-btn">Chọn size</span>
+                      <span className={`minimal-prod-btn ${isOutOfStock ? 'is-out' : ''}`}>
+                        {isOutOfStock ? 'Hết hàng' : 'Chọn size'}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -600,7 +624,6 @@ function Home() {
         </div>
       </section>
 
-      {/* 8. 3 DÒNG CHẤT LIỆU VẢI CHUẨN XƯỞNG (PHONG CÁCH 3 THẺ TỐI GIẢN VIDEO 00:16) */}
       <section className="section-block section-border-top section-fabrics">
         <div className="container">
           <div className="section-heading-row">

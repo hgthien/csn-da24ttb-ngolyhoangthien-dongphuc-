@@ -13,7 +13,12 @@ import {
 import { defaultProducts } from '../data/productsData';
 import ProductDetailModal from './ProductDetailModal';
 import { getProductRatingSummary, useReviewsVersion } from '../utils/reviews';
-import { getProductPricing, buildModalProductWithPricing } from '../utils/flashSale';
+import {
+  getProductPricing,
+  getProductStock,
+  applyStockUpdatesToProducts,
+  buildModalProductWithPricing
+} from '../utils/flashSale';
 import { showToast } from '../utils/toast';
 import './Search.css';
 
@@ -38,7 +43,6 @@ const SORT_OPTIONS = [
   { value: 'price-desc', label: 'Giá cao đến thấp' }
 ];
 
-/** Custom filter dropdown with outside-click and Escape handling. */
 function FilterDropdown({
   id,
   ariaLabel,
@@ -175,6 +179,16 @@ function Search() {
 
   useEffect(() => {
     fetchProducts(false);
+
+    const handleProductsUpdated = (event) => {
+      const updatedStocks = event?.detail?.updatedStocks;
+      if (updatedStocks) {
+        setProducts((prev) => applyStockUpdatesToProducts(prev, updatedStocks));
+      }
+      fetchProducts(false);
+    };
+    window.addEventListener('productsUpdated', handleProductsUpdated);
+    return () => window.removeEventListener('productsUpdated', handleProductsUpdated);
   }, [fetchProducts]);
 
   const hasSearchCriteria =
@@ -262,7 +276,6 @@ function Search() {
   return (
     <div className="search-page-wrapper">
       <div className="search-container">
-        {/* HỘP TÌM KIẾM & BỘ LỌC TRÊN CÙNG */}
         <div className="search-panel-card">
           <div className="search-panel-top">
             <h1 className="search-main-title">TÌM KIẾM ĐỒNG PHỤC</h1>
@@ -396,6 +409,8 @@ function Search() {
           <div className="search-results-grid">
             {filteredProducts.map((product) => {
               const pricing = getProductPricing(product);
+              const stock = getProductStock(product, products);
+              const isOutOfStock = stock <= 0;
               const openProduct = () => setSelectedProduct(buildModalProductWithPricing(product));
 
               return (
@@ -421,10 +436,15 @@ function Search() {
                     {(() => {
                       const rating = getProductRatingSummary(product.id);
                       return (
-                        <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
-                          <span className="rating-star-icon">★</span>
-                          <strong className="rating-avg-num">{rating.displayAvg}</strong>
-                          <span className="rating-count-text">({rating.count})</span>
+                        <div className="card-meta-status-row">
+                          <div className="product-rating-line" aria-label={`Đánh giá ${rating.displayAvg} sao, ${rating.count} lượt`}>
+                            <span className="rating-star-icon">★</span>
+                            <strong className="rating-avg-num">{rating.displayAvg}</strong>
+                            <span className="rating-count-text">({rating.count})</span>
+                          </div>
+                          <span className={`card-stock-tag ${isOutOfStock ? 'out' : ''}`}>
+                            {isOutOfStock ? 'Hết hàng' : `Còn ${stock}`}
+                          </span>
                         </div>
                       );
                     })()}
@@ -441,13 +461,13 @@ function Search() {
                       </div>
                       <button
                         type="button"
-                        className="add-to-cart-btn"
+                        className={`add-to-cart-btn ${isOutOfStock ? 'is-out' : ''}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           openProduct();
                         }}
                       >
-                        Chọn Mua
+                        {isOutOfStock ? 'Hết hàng' : 'Chọn Mua'}
                       </button>
                     </div>
                   </div>
